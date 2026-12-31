@@ -21,13 +21,16 @@ prune-demo = "aicleaner.cli:main_demo"
 
 # Map the original asset directories into the wheel, never into the checkout.
 [tool.setuptools]
-packages = ["aicleaner", "aicleaner._bundle.web", "aicleaner._bundle.assets"]
+packages = ["aicleaner", "aicleaner._bundle"]
 include-package-data = false
 
 [tool.setuptools.package-dir]
-"aicleaner._bundle.web" = "web"
-"aicleaner._bundle.assets" = "assets"
+# Keep app.py and the plugin's resources in the same layout as the checkout.
+"aicleaner._bundle" = "."
 
 [tool.setuptools.package-data]
-"aicleaner._bundle.web" = ["index.html", "app.js", "app.css", "tokens.css"]
-"aicleaner._bundle.assets" = ["mark.svg"]
+"aicleaner._bundle" = [
+    "plugin.json", "mcp_config.json", "assets/mark.svg", "assets/logo.svg",
+    "rules/AGENTS.md", "skills/ai-cache-cleaner/SKILL.md",
+    "web/index.html", "web/app.js", "web/app.css", "web/tokens.css",
+]

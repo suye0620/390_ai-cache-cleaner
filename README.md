@@ -8,7 +8,7 @@
 <p align="center">点开一个方块，看看谁占了空间、哪些文件可以回收、哪些需要留下。</p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> ·
+  <a href="#安装与打开">安装与打开</a> ·
   <a href="#preview">界面预览</a> ·
   <a href="#核心能力">核心能力</a> ·
   <a href="#实时状态栏">实时状态栏</a> ·
@@ -16,6 +16,95 @@
   <a href="#agent-与-mcp">Agent 与 MCP</a> ·
   <a href="#安全设计">安全设计</a>
 </p>
+
+## 安装与打开
+
+### 1. 桌面应用（无需配置环境）
+
+从 [GitHub Releases](https://github.com/yoyo-wu98/390_ai-cache-cleaner/releases) 下载适合本机的文件，与同一版本的 `SHA256SUMS.txt` 核对后打开。
+
+| 系统 | 打开方式 |
+| --- | --- |
+| macOS | 打开 `.dmg`，将 `Prune.app` 拖到「应用程序」。也可从 `.zip` 解压出 `.app`。 |
+| Windows | 双击 `.exe`。 |
+| Linux | 解压 `.tar.gz` 后运行 `./prune`，用默认浏览器查看。需要桌面入口时运行 `sh install-desktop.sh`。 |
+
+### 2. 命令行 / 源码直接运行
+
+**用 wheel。** 从同一发布页下载 wheel，在下载目录任选一种方式。需要 Python 3.10+，浏览器、CLI 和 MCP 只用标准库。
+
+```sh
+uvx --from ./prune_ai-2.1.0-py3-none-any.whl prune --demo  # 临时体验
+pipx install ./prune_ai-2.1.0-py3-none-any.whl             # 安装到本机
+```
+
+**用安装脚本。** 先下载并查看脚本，再执行。脚本默认取最新发布，核对下载文件的 SHA-256，优先使用 uv 或 pipx 安装 wheel，否则安装对应平台的应用。可用环境变量 `PRUNE_VERSION=v2.1.0` 指定版本，`PRUNE_REPO=owner/repo` 切换发布仓库。
+
+```sh
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/yoyo-wu98/390_ai-cache-cleaner/main/scripts/install.sh -o install.sh
+sh install.sh
+```
+
+```powershell
+# Windows PowerShell
+irm https://raw.githubusercontent.com/yoyo-wu98/390_ai-cache-cleaner/main/scripts/install.ps1 -OutFile install.ps1
+.\install.ps1
+```
+
+将安装目录加入 `PATH` 后，运行 `prune` 打开界面，或运行 `prune --demo` 先看模拟数据。wheel 另提供 `prune-demo` 和 `prune-mcp`，分别等同于 `prune --demo` 和 `prune --mcp`。
+
+**已有源码。** 在仓库根目录运行以下任一命令（Windows 可将 `python3` 换为 `python`）。直接运行 `app.py` 或双击 `启动.bat` 时，已安装可选的 `pywebview` 则使用桌面窗口，否则使用浏览器。
+
+```sh
+python3 app.py --browser  # 在本机浏览器打开
+python3 tools/preview.py  # 隔离演示，终端打印的 ai-outputs 路径可用于目录审计
+python3 app.py --report   # 只读报告
+```
+
+演示结束后按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 退出并移除临时目录。
+
+### 3. 各 AI 工具一键接入（Harness / Plugin / MCP）
+
+安装 CLI 后，先预览目标和路径。只用源码时，把下文的 `prune` 换成 `python3 app.py`，注册后保留源码目录。
+
+```sh
+prune --install-harness all          # 预览，不写文件
+prune --install-harness all --yes    # 核对后，仅为已检测到的工具写入配置
+```
+
+也可以只选一项或多项，例如 `prune --install-harness codex --install-harness cursor`。点名的目标即使未检测到也可创建配置。变更已有配置前会在同目录备份为带时间戳的 `.prune.bak`；遇到符号链接或无法安全合并的配置会拒绝写入。安装不执行清理。
+
+| 工具 | `--install-harness` 参数 | 安装位置或配置项 |
+| --- | --- | --- |
+| Antigravity | `antigravity` | 独立插件 `~/.gemini/config/plugins/prune/`，不读写 `~/.gemini/config/config.json` |
+| Claude Code | `claude_code` | `~/.claude.json` → `mcpServers.prune`；可选[状态栏](#实时状态栏) |
+| Claude Desktop | `claude_desktop` | `%APP_SUPPORT%/Claude/claude_desktop_config.json` → `mcpServers.prune` |
+| Codex | `codex` | `~/.codex/config.toml` → `[mcp_servers.prune]` |
+| Cursor | `cursor` | `~/.cursor/mcp.json` → `mcpServers.prune` |
+| Windsurf | `windsurf` | `~/.codeium/windsurf/mcp_config.json` → `mcpServers.prune` |
+| Trae / Trae CN / TRAE SOLO | `trae` | 按已安装版本定位，如 `%APP_SUPPORT%/Trae/User/mcp.json` → `mcpServers.prune` |
+| VS Code | `vscode` | `%APP_SUPPORT%/Code/User/mcp.json` → `servers.prune`（stdio） |
+| OpenCode | `opencode` | `~/.config/opencode/opencode.json` → `mcp.prune`（local） |
+
+`%APP_SUPPORT%` 指 macOS 的 `~/Library/Application Support`、Windows 的 `%APPDATA%` 或 Linux 的 `$XDG_CONFIG_HOME`（默认 `~/.config`）。
+
+**打开界面。** 重启客户端，确认 MCP 工具列表中有 `open_prune_ui`，然后说「打开 Prune 可视化界面，只看占用」。在 [Antigravity App](https://antigravity.google/docs/mcp-apps/) 中，`open_prune_ui` 提供侧栏和整页入口，`scan_ai_caches` 可在对话中内嵌空间图。仅支持文本的客户端可要求「在浏览器打开 Prune」，调用 `open_prune_ui` 并传 `{"launch_browser":true}`。见 [12 个 MCP 工具](#agent-与-mcp)。
+
+**原生插件。** 需要一并加载 Skill、命令或规则时，可改用下面的方式，不必重复注册同一 MCP 服务。插件包 `prune-plugins-v2.1.0.zip` 解压后须保留隐藏目录，客户端要能执行 `python3`（3.10+）。
+
+- **Antigravity**：安装器直接复制原生插件，入口为 `plugin.json` 和 `mcp_config.json`。
+- **Claude Code**：在会话中依次执行 [Marketplace 命令](https://code.claude.com/docs/en/plugins/install)：
+  ```text
+  /plugin marketplace add yoyo-wu98/390_ai-cache-cleaner
+  /plugin install prune@prune-marketplace
+  ```
+- **Codex**：只需 MCP 时用 `prune --install-harness codex` 预览。使用[本地插件市场](https://developers.openai.com/plugins/build/plugins)时，可解压到 `~/.codex/plugins/prune/`，在个人市场 `~/.agents/plugins/marketplace.json` 中将 Prune 的 `source.path` 设为 `./.codex/plugins/prune`，再从插件列表安装。兼容清单为 `.codex-plugin/plugin.json`。
+- **Cursor**：支持本地插件的版本可将整包解压至 [本地插件目录](https://forum.cursor.com/t/local-plugin-is-not-being-picked-up-by-cursor/156549) `~/.cursor/plugins/local/prune/`，确认目录下有 `.cursor-plugin/plugin.json`。重新加载窗口后输入 `/prune`。
+
+若客户端无法解析共享 `.mcp.json` 中的 `${CLAUDE_PLUGIN_ROOT}`，改用上表的 MCP 注册方式。
+
+**撤销接入。** 运行 `prune --uninstall-harness all` 预览，确认后加 `--yes`。也可把 `all` 换成单个目标。安装器只移除 Prune 注册项或 Antigravity 的 Prune 插件目录，其他服务保留。通过客户端市场安装的插件和 VSIX 请在客户端内卸载。
 
 <p align="center">
   <a name="preview"></a>
@@ -56,41 +145,6 @@ Prune
 
 **BLOCK 看分布，ASCII 核对明细。** 点击组名放大或折叠，按 <kbd>/</kbd> 搜索。切换「总占用 / 可清理」，就能看出时间条件和保留规则排除了多少内容。勾选项不会随筛选消失，确认前留意「含筛选外」。
 
-## 快速开始
-
-**直接安装。** 从 [GitHub Releases](https://github.com/yoyo-wu98/390_ai-cache-cleaner/releases) 下载对应平台的文件，与同一版本的 `SHA256SUMS.txt` 核对后使用。macOS 打开 DMG，将 Prune 拖入「应用程序」；Windows 运行 EXE；Linux 解压后运行 `./prune`，或用 `sh install-desktop.sh` 添加桌面入口。
-
-**脚本安装。** 在源码目录运行 `sh scripts/install.sh`（macOS / Linux）或 `.\scripts\install.ps1`（PowerShell）。脚本校验下载内容，优先使用 uv 或 pipx 安装 wheel，否则选择原生压缩包。默认取最新发布，可用 `PRUNE_VERSION=v2.1.0` 指定版本，用 `PRUNE_REPO=owner/repo` 切换发布仓库。
-
-**使用已下载的 wheel。** 在 wheel 所在目录任选 uvx 临时运行或 pipx 安装，不需要克隆仓库：
-
-```sh
-uvx --from ./prune_ai-2.1.0-py3-none-any.whl prune --demo
-pipx install ./prune_ai-2.1.0-py3-none-any.whl
-```
-
-安装后运行 `prune` 打开界面、`prune --demo`（或 `prune-demo`）体验模拟数据、`prune --mcp`（或 `prune-mcp`）启动 MCP。可选依赖组 `desktop` 提供 pywebview 桌面窗口。
-
-**Python 3.10+** · 浏览器、CLI 和 MCP 只需标准库。在仓库根目录任选一条，依次为本机界面、隔离演示和只读报告。
-
-**macOS / Linux**
-
-```sh
-python3 app.py --browser
-python3 tools/preview.py
-python3 app.py --report
-```
-
-**Windows · PowerShell**
-
-```powershell
-python app.py --browser
-python tools/preview.py
-python app.py --report
-```
-
-演示会在终端打印 `ai-outputs` 路径，可粘贴到「目录审计」。按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 退出并移除临时目录。日常使用可直接运行 `app.py` 或双击 `启动.bat`：已安装可选的 `pywebview` 时打开桌面窗口，否则使用浏览器。
-
 ## 实时状态栏
 
 ```sh
@@ -107,9 +161,24 @@ prune --tray
 
 **刷新。** 默认缓存 120 秒。首次调用同步扫描；`--no-wait` 首次先显示省略号，过期时立即返回旧值并合并后台刷新。用 `--refresh` 或 `--ttl 0` 强制同步重扫。系统缓存目录的 `prune/status-cache.json` 保存各工具统计及有限的近期会话元数据（ID、记录路径、关联大小）；本地服务地址保存在同目录的 `ui-server.json`。两个文件在 POSIX 上均为 0600。`--link` 仅在本地服务在线时生成 OSC 8 链接。
 
-**编辑器。** 安装 Prune CLI 后，从 Release 下载 VSIX，或从源码运行 `python3 packaging/build.py --target vsix`。执行 `code --install-extension dist/prune-statusbar-2.1.0.vsix`，也可以在 Cursor、Windsurf、Trae / TRAE SOLO、Antigravity 的扩展菜单里选择「从 VSIX 安装」。右下角单击打开完整界面，复用已启动的本机服务。找不到 CLI 时设置 [prune.command](extensions/prune-statusbar/README.md)。
+**Claude Code。** 预览 `prune --install-harness claude_code --with-statusline`，核对后加 `--yes`。除注册 MCP 外，此选项还会将 `~/.claude/settings.json` 的 `statusLine` 设为运行 `prune --statusline --harness claude_code` 的命令。卸载时只移除指向 Prune 的状态栏；需要恢复以前的命令时，从安装前的备份取回该项。
 
-**菜单栏和终端。** macOS 可用 `prune --write-swiftbar "$HOME/SwiftBar/prune.2m.sh"` 生成插件，将 SwiftBar / xbar 指向该目录。原生托盘可在 Prune 所在的 Python 环境装 `pystray pillow`（macOS 也可装 `rumps`）。未安装时，`prune --tray` 输出 Waybar、tmux、Starship、zsh 和 PowerShell 配置示例，不改动用户配置。
+**编辑器。** 安装 Prune CLI 后，从发布页下载 `prune-statusbar-2.1.0.vsix`，或运行 `python3 packaging/build.py --target vsix` 在 `dist/` 构建。以下示例在文件所在目录预览 VS Code 的 MCP 和状态栏安装，确认后加 `--yes`。自动安装需要对应编辑器的命令在 `PATH` 中。
+
+```sh
+prune --install-harness vscode --with-vsix ./prune-statusbar-2.1.0.vsix
+```
+
+仅装状态栏可用 `code --install-extension ./prune-statusbar-2.1.0.vsix`，或在支持 VSIX 的 VS Code、Cursor、Windsurf、Trae、Antigravity 扩展菜单选择「从 VSIX 安装」。单击状态栏打开完整界面，复用已启动的本机服务。找不到 CLI 时设置 [prune.command](extensions/prune-statusbar/README.md)。
+
+**菜单栏和终端。** 按需生成单独的文件，已有配置由你手动合并：
+
+```sh
+prune --write-swiftbar "$HOME/SwiftBar/prune.2m.sh"  # 将 SwiftBar / xbar 指向该目录
+prune --write-waybar ./prune-waybar.json             # 合并后在 modules-right 加入 custom/prune
+```
+
+原生托盘可在 Prune 所在的 Python 环境装 `pystray pillow`（macOS 也可装 `rumps`）。未安装时，`prune --tray` 输出 Waybar、tmux、Starship、zsh 和 PowerShell 配置示例，不改动用户配置。
 
 ## 产物与会话 Review
 
@@ -123,11 +192,23 @@ prune --tray
 
 ## Agent 与 MCP
 
-安装 wheel 后可将下方服务配置替换为 `{"command":"prune-mcp","args":[]}`。支持 MCP Apps 的客户端调用 `open_prune_ui`（参数 `{}`）或 `scan_ai_caches` 即可内嵌显示空间图（`ui://prune/app.html`）。点击方块检视规则，勾选 P1–P3 只生成预览；会话页只列元数据。开发时可用 `PRUNE_MCP_APP_HTML` 指定本地 HTML 文件，重新读取资源即生效。
+**12 个 MCP 工具** · `python3 app.py --mcp`，标准输出只写协议结果。
+
+| 范围 | 工具 |
+| --- | --- |
+| 可视化 | `open_prune_ui` |
+| 缓存 | `scan_ai_caches` · `inspect_cache_rule` · `plan_cache_clean` |
+| 目录 | `scan_stale_artifacts` · `plan_artifact_clean` |
+| 会话 | `list_all_sessions` · `detect_ai_reviewers` · `review_session_transcripts` · `plan_session_clean` |
+| 复查与执行 | `check_running_ai_tools` · `apply_cache_clean` |
+
+目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。可选 `ai_provider`、`ai_model`、`ai_base_url`，仅在另获发送授权后传 `consent_send_to_ai: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
+
+支持 MCP Apps 的客户端调用 `open_prune_ui`（参数 `{}`）或 `scan_ai_caches` 即可内嵌显示空间图（`ui://prune/app.html`）。点击方块检视规则，勾选 P1–P3 只生成预览；会话页只列元数据。开发时可用 `PRUNE_MCP_APP_HTML` 指定本地 HTML 文件，重新读取资源即生效。
 
 `open_prune_ui` 与 `scan_ai_caches` 可传 `harness` 和 `current_session`，顶部随扫描刷新本会话、当前工具和全部 AI 的占用。筛选后不会把局部扫描冒充全量。需要完整界面时，点击「在浏览器中打开完整界面」或调用 `open_prune_ui` 并传 `{"launch_browser":true}`。独立服务只监听本机，返回可点击的链接；闲置 30 分钟后自动退出。默认调用不启动浏览器或 HTTP 服务。
 
-加载 [skills/ai-cache-cleaner/SKILL.md](skills/ai-cache-cleaner/SKILL.md)，或在 MCP 客户端添加以下配置。工作目录不在仓库根目录时，把 `app.py` 换成绝对路径；Windows 可将 `python3` 换成 `python`。
+加载 [skills/ai-cache-cleaner/SKILL.md](skills/ai-cache-cleaner/SKILL.md)，或在使用 `mcpServers` 的客户端手动添加以下配置。将 `app.py` 换成绝对路径，Windows 可将 `python3` 换成 `python`。安装 wheel 后，若客户端可找到 `prune-mcp`，也可将 `prune` 项的值替换为 `{"command":"prune-mcp","args":[]}`。
 
 ```json
 {
@@ -235,6 +316,7 @@ python3 app.py --sessions --review --session-key KEY --read-transcripts --ai-pro
 | 启动 | `-h` / `--help`、`--version`；`--browser` 用浏览器，`--serve` 只开本地服务，`--port 0` 自动选端口 |
 | 隔离 | `--fake-root DIR` 或 `AICLEAN_FAKE_ROOT` 把用户目录映射到 `DIR/home`、回收站映射到 `DIR/Trash`。默认模拟 Windows 布局，`AICLEAN_FAKE_PLATFORM` 可设为 `windows`、`macos`、`linux` |
 | 输出 | `--report` 文本报告，`--json` 保留原报告结构；`--format` 选 `text`、`json`、`agent`（结构化 JSON）、`agent-md`；`--describe` 输出接口清单，`--mcp` 走 stdio |
+| 工具接入 | `--install-harness TARGET`、`--uninstall-harness TARGET` 可重复，`all` 选已检测工具；默认预览，`--yes` 才写入。安装时可选 `--with-statusline` 或 `--with-vsix PATH` |
 | 过滤 | `--tool KEY`、`--priority 1…5`、`--rule ID[:DAYS]` 可重复，同类取并集、不同类取交集；`--exclude-tool`、`--exclude-rule` 排除例外 |
 | 检视 | `--inspect ID` 给出影响与精确预览；`--fast` 跳过未识别目录；`--min-size` 按总量筛选，支持字节或 KB、MB、GB、TB |
 | 展示 | `--verbose` 展开 Agent 样本；`--limit` 默认 Agent 20、目录和会话各 30、Review 15，0 不限。展示上限不限制清理范围 |
@@ -264,25 +346,13 @@ python3 app.py --sessions --session-key KEY --save-plan --format agent
 </details>
 
 <details>
-<summary><strong>跨平台适配、MCP 12 工具清单与测试打包</strong></summary>
+<summary><strong>跨平台适配、本地 HTTP 与测试打包</strong></summary>
 
 | 平台 | 识别位置 | 默认去向 | 进程 / 打开位置 |
 | --- | --- | --- | --- |
 | Windows | 用户目录、AppData、应用沙盒 | 系统回收站 | tasklist / 资源管理器 |
 | macOS | 用户目录、Library 下的 Application Support、Caches、Logs | 废纸篓 | ps / Finder |
 | Linux | 用户目录、XDG 配置和缓存 | FreeDesktop 回收站 | ps / xdg-open |
-
-**MCP Stdio** · `python3 app.py --mcp`，标准输出只写协议结果。
-
-| 范围 | 工具 |
-| --- | --- |
-| 可视化 | `open_prune_ui` |
-| 缓存 | `scan_ai_caches` · `inspect_cache_rule` · `plan_cache_clean` |
-| 目录 | `scan_stale_artifacts` · `plan_artifact_clean` |
-| 会话 | `list_all_sessions` · `detect_ai_reviewers` · `review_session_transcripts` · `plan_session_clean` |
-| 复查与执行 | `check_running_ai_tools` · `apply_cache_clean` |
-
-目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。可选 `ai_provider`、`ai_model`、`ai_base_url`，仅在另获发送授权后传 `consent_send_to_ai: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
 
 **本地 HTTP** · 只监听 `127.0.0.1`。目录审计 `/api/artifacts/{scan,clean}` 与会话审计 `/api/sessions/{list,review,clean}` 均使用 POST，校验 Host、X-Token 并共享忙锁。`GET /api/sessions/ai-backends` 同样校验 Host、X-Token。Web Review 缺少读取或所需的 AI 发送授权返回 403。导出文件为 `prune-report.md`、`prune-report.json`；复制 ASCII 报告保留当前筛选与勾选，不包含本机路径。
 
@@ -300,7 +370,8 @@ git diff --check main..HEAD
 ```sh
 python -m pip install build setuptools wheel ".[build]"
 python packaging/build.py --target auto     # 本机应用及压缩包
-python packaging/build.py --target plugins  # 已有插件清单、Skill 及共享运行时
+python packaging/build.py --target plugins  # dist/prune-plugins-v2.1.0.zip
+python packaging/build.py --target vsix     # dist/prune-statusbar-2.1.0.vsix
 python -m build                             # sdist、wheel
 ```
 

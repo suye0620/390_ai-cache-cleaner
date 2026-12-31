@@ -16,6 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from aicleaner import __version__
 
+# Files copied into a standalone Antigravity plugin from a desktop build.
+# Keep in sync with the wheel's aicleaner._bundle in pyproject.toml.
+PLUGIN_FILES = (
+    "app.py", "plugin.json", "mcp_config.json", "assets/logo.svg", "assets/mark.svg",
+    "rules/AGENTS.md", "skills/ai-cache-cleaner/SKILL.md",
+)
+
 
 def run(*args):
     subprocess.run(args, cwd=ROOT, check=True)
@@ -53,8 +60,11 @@ def build_native(target, dist, work):
         "--workpath", work / "build", "--specpath", work,
         "--collect-submodules", "aicleaner",
         "--add-data", f"{ROOT / 'web'}{os.pathsep}web",
-        "--add-data", f"{ROOT / 'assets/mark.svg'}{os.pathsep}assets",
+        # PyInstaller's PYZ is not usable by the plugin's external python3.
+        "--add-data", f"{ROOT / 'aicleaner/*.py'}{os.pathsep}aicleaner",
     ]
+    for name in PLUGIN_FILES:
+        options += ["--add-data", f"{ROOT / name}{os.pathsep}{Path(name).parent}"]
     if target == "macos":
         options += ["--onedir", "--windowed", "--osx-bundle-identifier", "io.github.yoyowu98.prune"]
         if icon := mac_icon(work):
@@ -90,26 +100,22 @@ def build_native(target, dist, work):
 
 
 def build_plugins(dist):
-    """Include each harness's manifest directory next to the shared runtime."""
-    roots = [ROOT / name for name in (
-        "app.py", "aicleaner", "web", "assets", "skills", "plugins", "integrations",
-        ".mcp.json", "mcp.json", "plugin.json", "manifest.json", "gemini-extension.json",
-    )]
-    roots.extend(ROOT.glob(".*-plugin"))
-    skip = {".git", ".venv", "node_modules", "__pycache__", ".DS_Store", ".env"}
+    """Package the four plugin layouts at archive root, without checkout state."""
+    names = {
+        *PLUGIN_FILES, ".mcp.json", ".claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
+        ".cursor-plugin/plugin.json", "commands/prune.md", "rules/prune.mdc",
+    }
+    for pattern in ("aicleaner/*.py", "web/*.html", "web/*.css", "web/*.js",
+                    "assets/*.svg", "assets/*.ico", "assets/*.png", "assets/*.gif"):
+        names.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern)
+                     if not path.name.startswith("."))
     with zipfile.ZipFile(dist / f"prune-plugins-v{__version__}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-        for root in sorted(roots):
-            if root.is_symlink():
-                continue
-            paths = sorted(root.rglob("*")) if root.is_dir() else [root]
-            for path in paths:
-                relative = path.relative_to(ROOT)
-                if skip.intersection(relative.parts) or path.suffix in (".pyc", ".pyo"):
-                    continue
-                if dist.is_relative_to(root) and path.is_relative_to(dist):
-                    continue
-                if not path.is_symlink() and path.is_file():
-                    archive.write(path, relative)
+        for name in sorted(names):
+            path = ROOT / name
+            if path.resolve() != path or not path.is_file():
+                raise ValueError(f"Missing or linked plugin file: {name}")
+            archive.writestr(zipfile.ZipInfo(name), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 
 
 def build_vsix(dist):

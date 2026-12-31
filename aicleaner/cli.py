@@ -178,6 +178,7 @@ def _live_options(ap, action):
     action.add_argument("--tray", action="store_true", help="运行系统托盘或显示安装说明")
     action.add_argument("--open-ui", action="store_true", help="复用或启动独立本地界面")
     action.add_argument("--write-swiftbar", metavar="PATH", help="生成 SwiftBar / xbar 脚本")
+    action.add_argument("--write-waybar", metavar="PATH", help="生成独立 Waybar 配置片段")
     ap.add_argument("--harness", metavar="KEY", help="当前工具，默认取 PRUNE_HARNESS 或输入元数据")
     ap.add_argument("--transcript-path", help="本会话记录路径，只统计大小")
     ap.add_argument("--status-format", choices=("compact", "mini", "json", "xbar"), default="compact")
@@ -197,9 +198,10 @@ def _live(ap, args):
         url, opened = open_ui()
         print(url)
         return 0 if opened else 1
-    if args.write_swiftbar is not None:
-        from aicleaner.tray import write_swiftbar
-        print(write_swiftbar(args.write_swiftbar))
+    if args.write_swiftbar is not None or args.write_waybar is not None:
+        from aicleaner.tray import write_swiftbar, write_waybar
+        print(write_waybar(args.write_waybar) if args.write_waybar is not None
+              else write_swiftbar(args.write_swiftbar))
         return 0
     from aicleaner import statusline
     if args.interval <= 0 or args.ttl < 0:
@@ -229,11 +231,33 @@ def _fake_root(ap, a):
         os.environ["AICLEAN_FAKE_ROOT"] = os.path.abspath(a.fake_root)
 
 
+def _harness(args):
+    from aicleaner.harness import install_harnesses, uninstall_harnesses
+
+    if args.install_harness:
+        result = install_harnesses(args.install_harness, apply=args.yes,
+                                   with_statusline=args.with_statusline, with_vsix=args.with_vsix)
+    else:
+        result = uninstall_harnesses(args.uninstall_harness, apply=args.yes)
+    if args.format in ("json", "agent"):
+        _json(result)
+    else:
+        markdown = args.format == "agent-md"
+        title = "预览（dry-run），确认写入需加 --yes" if result["dry_run"] else "接入结果"
+        print(("## " if markdown else "") + title)
+        for item in result["results"]:
+            print(("- " if markdown else "") + "{harness} / {component}: {status}, {action}  {path}".format(**item))
+            for key in ("command", "notice", "backup", "error"):
+                if key in item:
+                    print(f"  {key}: {item[key]}")
+    return 0 if result["status"] == "ok" else 1
+
+
 def _parse(ap, argv, options):
     ap.add_argument("--fake-root", help="测试用：把用户目录指向这个文件夹")
     ap.add_argument("--current-session", metavar="ID", help="本会话真实 ID，默认取 AICLEAN_CURRENT_SESSION")
     action = ap.add_mutually_exclusive_group()
-    live = options & {"--statusline", "--tray", "--open-ui", "--write-swiftbar"}
+    live = options & {"--statusline", "--tray", "--open-ui", "--write-swiftbar", "--write-waybar"}
     if live or options & {"--help", "-h"}:
         _live_options(ap, action)
     if live and not options & {"--help", "-h"}:
@@ -252,6 +276,7 @@ def _parse(ap, argv, options):
         return a, None
 
     from aicleaner import agent, ai_review, artifacts
+    from aicleaner.harness import HARNESSES
 
     ap.add_argument("--browser", action="store_true", help="用浏览器打开界面")
     ap.add_argument("--serve", action="store_true", help="只启动本地服务，不打开窗口")
@@ -266,6 +291,12 @@ def _parse(ap, argv, options):
     action.add_argument("--ai-backends", action="store_true", help="只读检测本地服务、API 环境变量和 AI CLI")
     action.add_argument("--apply", metavar="PLAN_ID", help="执行已确认计划")
     action.add_argument("--mcp", action="store_true", help="启动 MCP stdio 服务")
+    action.add_argument("--install-harness", action="append", choices=("all", *HARNESSES),
+                        help="预览注册插件或 MCP，可重复；all 仅处理已检测到的工具")
+    action.add_argument("--uninstall-harness", action="append", choices=("all", *HARNESSES),
+                        help="预览移除 Prune 注册，可重复")
+    ap.add_argument("--with-statusline", action="store_true", help="同时配置 Claude Code 状态栏")
+    ap.add_argument("--with-vsix", metavar="PATH", help="同时安装本地 Prune 状态栏 VSIX")
     ap.add_argument("--json", action="store_true", help="输出 JSON，单独使用时输出扫描报告")
     ap.add_argument("--format", choices=("text", "json", "agent", "agent-md"), help="输出格式")
     ap.add_argument("--tool", action="append", metavar="KEY", help="按工具筛选，可重复")
@@ -288,8 +319,8 @@ def _parse(ap, argv, options):
     ap.add_argument("--fast", action="store_true", help="跳过未识别目录")
     ap.add_argument("--verbose", action="store_true", help="Agent 扫描展示更多样本和路径")
     confirm = ap.add_mutually_exclusive_group()
-    confirm.add_argument("--dry-run", action="store_true", help="只预览，不清理")
-    confirm.add_argument("--yes", action="store_true", help="确认执行 --clean")
+    confirm.add_argument("--dry-run", action="store_true", help="只预览，不写入")
+    confirm.add_argument("--yes", action="store_true", help="确认执行清理、注册或移除")
     ap.add_argument("--save-plan", action="store_true", help="只读预览并保存一次性计划")
     ap.add_argument("--confirm", metavar="TOKEN", help="确认执行 --apply 指定的计划")
     ap.add_argument("--allow-running", action="store_true", help="用户单独授权后允许软件运行时执行计划")
@@ -307,8 +338,11 @@ def _parse(ap, argv, options):
         ap.error("--kind、--select 仅用于 --artifacts")
     if a.age is not None and not (a.clean or a.inspect is not None or audit or a.sessions):
         ap.error("--age 需配合 --clean、--inspect、--artifacts 或 --sessions 使用")
-    if not a.clean and (a.yes or a.dry_run):
-        ap.error("--yes、--dry-run 仅用于 --clean")
+    harness = a.install_harness or a.uninstall_harness
+    if not a.install_harness and (a.with_statusline or a.with_vsix is not None):
+        ap.error("--with-statusline、--with-vsix 仅用于 --install-harness")
+    if not (a.clean or harness) and (a.yes or a.dry_run):
+        ap.error("--yes、--dry-run 仅用于 --clean、--install-harness 或 --uninstall-harness")
     if not (a.clean or audit or a.sessions) and (a.save_plan or a.mode):
         ap.error("--save-plan、--mode 需配合 --clean、--artifacts 或 --sessions 使用")
     if audit and a.mode and not a.save_plan:
@@ -324,7 +358,7 @@ def _parse(ap, argv, options):
         a.format = "json"
     a.format = a.format or "text"
     special = (a.mcp or a.describe or a.apply is not None or a.inspect is not None
-               or audit or a.sessions or a.ai_backends)
+               or audit or a.sessions or a.ai_backends or harness)
     a.report = a.report or bool(explicit and not special and not a.clean)
     if (a.browser or a.serve or a.port is not None) and (special or a.report or a.clean):
         ap.error("界面或端口选项不能与扫描、清理或协议命令一起使用")
@@ -399,6 +433,8 @@ def main(*defaults):
             sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
         if filters is None:
             return _live(ap, args)
+        if args.install_harness or args.uninstall_harness:
+            return _harness(args)
         if args.mcp:
             from aicleaner.mcp_server import serve
             return serve()

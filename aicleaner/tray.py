@@ -13,15 +13,19 @@ from . import paths
 OPEN, REFRESH, QUIT = "打开 Prune 可视化界面", "立即刷新统计", "退出"
 
 
+def _waybar(command):
+    return {"custom/prune": {
+        "exec": f"{command} --statusline --status-format json", "return-type": "json",
+        "interval": 120, "on-click": f"{command} --open-ui", "escape": True,
+    }}
+
+
 def snippets():
     """只生成配置文本，不修改用户的登录脚本或桌面设置。"""
     mini = "prune --statusline --status-format mini --no-wait"
     return {
         "swiftbar": 'prune --write-swiftbar "$HOME/SwiftBar/prune.2m.sh"',
-        "waybar": json.dumps({"custom/prune": {
-            "exec": "prune --statusline --status-format json", "return-type": "json",
-            "interval": 120, "on-click": "prune --open-ui", "escape": True,
-        }}),
+        "waybar": json.dumps(_waybar("prune")),
         "tmux": f"set -ag status-right ' #({mini})'",
         "starship": f'[custom.prune]\ncommand = "{mini}"\nwhen = true',
         # Use a long-lived producer. Neither shell launches Python on every prompt.
@@ -48,23 +52,35 @@ Starship（starship.toml）：
 {cfg['starship']}"""
 
 
+def _write_helper(path, filename, content, mode):
+    dest = Path(paths.expand_one(os.fspath(path)))
+    fake = os.environ.get("AICLEAN_FAKE_ROOT")
+    if fake is not None and (not fake or not paths.is_within(dest, fake)
+                             or not paths.is_within(dest.resolve(), Path(fake).resolve())):
+        raise ValueError("插件路径越出模拟根目录")
+    if dest.is_dir():
+        dest /= filename
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as plugin:
+        plugin.write(content)
+    return dest
+
+
 def write_swiftbar(path):
     """写出独立可执行插件，保留已有文件。菜单栏进程不必继承终端 PATH。"""
     from .runtime_cache import cli_command
 
-    dest = Path(paths.expand_one(os.fspath(path)))
-    fake = os.environ.get("AICLEAN_FAKE_ROOT")
-    if fake and (not paths.is_within(dest, fake)
-                 or not paths.is_within(dest.resolve(), Path(fake).resolve())):
-        raise ValueError("插件路径越出模拟根目录")
-    if dest.is_dir():
-        dest /= "prune.2m.sh"
-    dest.parent.mkdir(parents=True, exist_ok=True)
     command = shlex.join([*cli_command(), "--statusline", "--status-format", "xbar"])
-    fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o700)
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as plugin:
-        plugin.write(f"#!/bin/sh\nexec {command}\n")
-    return dest
+    return _write_helper(path, "prune.2m.sh", f"#!/bin/sh\nexec {command}\n", 0o700)
+
+
+def write_waybar(path):
+    """生成独立片段，不编辑正在使用的 Waybar 配置。"""
+    from .runtime_cache import cli_command
+
+    config = _waybar(shlex.join(cli_command()))
+    return _write_helper(path, "prune.json", json.dumps(config, indent=2) + "\n", 0o600)
 
 
 def watch(harness=None, interval=180, *, fmt="compact", lang="zh", link=False, **kwargs):
