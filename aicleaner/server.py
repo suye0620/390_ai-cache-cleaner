@@ -10,7 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
-from . import agent, artifacts, engine, fsutil, paths
+from . import agent, artifacts, engine, fsutil, paths, sessions
 from .cleaner import Cleaner
 from .rules import RULE_MAP
 from .scanner import Scanner
@@ -67,6 +67,45 @@ def _artifact_request(data, clean):
     if fingerprints is not None and fingerprints != {i["rel_path"]: i["fingerprint"] for i in plan["items"]}:
         return 409, {"error": "所选产物或保留版本已变化，请重新扫描"}
     return 200, agent.apply_plan(plan["plan_id"], plan["confirm_token"])
+
+
+# Web 不能自行声明当前会话、传入目标路径、强制放行或选择永久删除。
+_SESSION_FIELDS = {
+    "/api/sessions/list": {"tools", "min_age_days", "limit", "min_size"},
+    "/api/sessions/review": {"tools", "min_age_days", "limit", "session_keys",
+                             "consent_read_transcripts", "max_excerpt_chars"},
+    "/api/sessions/clean": {"session_keys", "scope", "mode", "fingerprints"},
+}
+
+
+def _session_request(route, data):
+    if data.keys() - _SESSION_FIELDS[route]:
+        raise ValueError("未知会话参数")
+    if "session_keys" in data or route.endswith("/clean"):
+        keys = data.get("session_keys")
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys):
+            raise ValueError("session_keys 必须是非空字符串数组")
+    if route.endswith("/list"):
+        data.setdefault("limit", 0)
+        return 200, sessions.list_sessions(**data)
+    if route.endswith("/review"):
+        return 200, sessions.review_sessions(**data)
+
+    if data.get("mode", "recycle") != "recycle" or not isinstance(data.get("fingerprints", {}), dict):
+        raise ValueError("会话只支持回收，fingerprints 必须是对象")
+    fingerprints = data.pop("fingerprints", None)
+    try:
+        plan = sessions.create_session_plan(**data)
+    except PermissionError as exc:
+        return 403, sessions.permission_response(exc)
+    if fingerprints is not None and fingerprints != {i["key"]: i["fingerprint"] for i in plan["items"]}:
+        return 409, {"error": "所选会话已变化，请刷新后重新核对"}
+    result = agent.apply_plan(plan["plan_id"], plan["confirm_token"])
+    if "message" in result:
+        # 运行中阻断的 CLI 重试命令包含令牌，不返回给 Web。
+        return 409, {"error": result["message"], "message": result["message"], "status": result["status"],
+                     "running_tools": result.get("running_tools", [])}
+    return 200, result
 
 
 def _reveal(path):
@@ -257,11 +296,17 @@ def make_handler(app, port_ref):
                 return self._send(200, {"ok": app.start_scan()})
             if route == "/api/processes":
                 return self._send(200, {"tools": app.scanner.refresh_processes()})
-            if route in ("/api/artifacts/scan", "/api/artifacts/clean"):
+            if route == "/api/sessions/review" and data.get("consent_read_transcripts") is not True:
+                prompt = "是否授权只读解析所选会话的本地聊天记录，并自动脱敏密钥？"
+                return self._send(403, {"status": "consent_required", "error": prompt, "consent_prompt": prompt})
+            if route in ("/api/artifacts/scan", "/api/artifacts/clean") or route in _SESSION_FIELDS:
                 if not app.busy.acquire(blocking=False):
                     return self._send(409, {"error": "正在扫描或清理"})
                 try:
-                    status, result = _artifact_request(data, clean=route.endswith("/clean"))
+                    if route in _SESSION_FIELDS:
+                        status, result = _session_request(route, data)
+                    else:
+                        status, result = _artifact_request(data, clean=route.endswith("/clean"))
                 except (ValueError, OSError) as exc:
                     status, result = 400, {"error": str(exc)}
                 finally:

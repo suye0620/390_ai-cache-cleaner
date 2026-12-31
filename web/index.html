@@ -116,8 +116,13 @@
 </div>
 
 <template id="artifactTemplate">
-  <div class="c-title"><span class="c-icon" aria-hidden="true">[±]</span>产物审计</div>
-  <div class="modal-body">
+  <div class="c-title"><span class="c-icon" aria-hidden="true">[±]</span>产物审计
+    <div class="seg" role="tablist" aria-label="审计范围">
+      <button role="tab" id="directoryTab" aria-selected="true" aria-controls="directoryPanel" class="active">目录审计</button>
+      <button role="tab" id="sessionsTab" aria-selected="false" aria-controls="sessionsPanel" tabindex="-1">全部会话产物</button>
+    </div>
+  </div>
+  <div class="modal-body" role="tabpanel" aria-labelledby="directoryTab" id="directoryPanel">
     <form id="artifactForm" autocomplete="off">
       <fieldset>
         <div class="audit-line">
@@ -143,10 +148,29 @@
       </table>
     </div>
   </div>
+  <div class="modal-body" role="tabpanel" aria-labelledby="sessionsTab" id="sessionsPanel" hidden>
+    <div class="audit-line">
+      <label>工具<select id="sessionTool" class="input"><option value="">全部工具</option></select></label>
+      <label>排序<select id="sessionOrder" class="input">
+        <option value="intermediate_bytes">中间产物 ↓</option>
+        <option value="total_bytes">总占用 ↓</option>
+      </select></label>
+      <button class="btn" id="sessionRefresh">刷新列表</button>
+      <span class="muted tabular" id="sessionCount"></span>
+    </div>
+    <div class="audit-line session-consent">
+      <div><strong id="sessionScope"></strong> · 本次只读抽样解析本地聊天记录（含其他会话），自动脱敏常见密钥和密码。授权不等于同意清理。</div>
+      <button class="btn" id="sessionReview" disabled>授权并 Review 聊天记录</button>
+    </div>
+    <div id="sessionStatus" role="status"></div>
+    <fieldset id="sessionList" aria-label="会话列表"></fieldset>
+  </div>
   <div class="modal-footer">
     <span id="artifactSelection" class="tabular" role="status">未选择</span>
+    <span id="sessionSelection" class="tabular" role="status" hidden></span>
     <button class="btn" data-x>关闭</button>
     <button class="btn btn-primary" id="artifactReview" disabled>核对所选项</button>
+    <button class="btn btn-primary" id="sessionClean" hidden disabled>仅回收所选中间产物</button>
   </div>
 </template>
 

@@ -50,7 +50,8 @@
   async function api(path, body, asBlob = false) {
     const payload = body == null ? undefined : JSON.stringify(body, encodeField);
     const ctrl = new AbortController();
-    const longTask = path === '/api/preview' || path.startsWith('/api/artifacts/');
+    const audit = path.startsWith('/api/artifacts/') || path.startsWith('/api/sessions/');
+    const longTask = path === '/api/preview' || audit;
     const timeout = setTimeout(() => ctrl.abort(), longTask ? 120000 : 20000);
     try {
       const r = await fetch(path, {
@@ -59,14 +60,15 @@
         body: payload, signal: ctrl.signal,
       });
       if (!r.ok) {
-        const { error } = await r.json().catch(() => ({}));
+        const { error, status } = await r.json().catch(() => ({}));
+        if (status === 'consent_required' || status === 'permission_required') throw new Error(error);
         if (r.status === 401 || r.status === 403) throw new Error('连接已失效，请刷新页面');
         const message = error || `请求失败（HTTP ${r.status}）`;
-        throw new Error(r.status === 409 && !path.startsWith('/api/artifacts/') ? `${message}，请稍后重试` : message);
+        throw new Error(r.status === 409 && !audit ? `${message}，请稍后重试` : message);
       }
       return asBlob ? await r.blob() : await r.json();
     } catch (e) {
-      if (e.name === 'AbortError') throw new Error(path === '/api/artifacts/clean' ? '请求超时，结果未知' : '请求超时，请重试');
+      if (e.name === 'AbortError') throw new Error(audit && path.endsWith('/clean') ? '请求超时，结果未知' : '请求超时，请重试');
       if (e instanceof TypeError) throw new Error('无法连接本地服务，请检查服务是否运行');
       if (e instanceof SyntaxError) throw new Error('服务返回的数据格式有误');
       throw e;
@@ -942,9 +944,41 @@
   }
 
   // ------------------------------------------------------------ 产物审计
+  function auditBusy(dialog, busy) {
+    if (busy) dialog.setAttribute('aria-busy', 'true');
+    else dialog.removeAttribute('aria-busy');
+    dialog.querySelector('[data-x]').disabled = busy;
+    dialog.querySelectorAll('[role=tab]').forEach(b => { b.setAttribute('aria-disabled', String(busy)); });
+  }
+
   function openArtifacts() {
     const dialog = modal($('#artifactTemplate').innerHTML, 'artifactTitle');
     dialog.querySelector('.modal').classList.add('audit');
+    const tabs = [...dialog.querySelectorAll('[role=tab]')];
+    const sessions = attachSessionAudit(dialog);
+    tabs.forEach(tab => {
+      tab.addEventListener('keydown', e => {
+        if (dialog.hasAttribute('aria-busy')) return;
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const next = e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[1] : tabs.find(t => t !== tab);
+        next.focus();
+        next.click();
+      });
+      tab.addEventListener('click', () => {
+        if (dialog.hasAttribute('aria-busy')) return;
+        for (const t of tabs) {
+          t.classList.toggle('active', t === tab);
+          t.setAttribute('aria-selected', String(t === tab));
+          t.tabIndex = t === tab ? 0 : -1;
+          document.getElementById(t.getAttribute('aria-controls')).hidden = t !== tab;
+        }
+        const showSessions = tab === $('#sessionsTab');
+        $('#artifactSelection').hidden = $('#artifactReview').hidden = showSessions;
+        $('#sessionSelection').hidden = $('#sessionClean').hidden = !showSessions;
+        if (showSessions) sessions();
+      });
+    });
     const form = $('#artifactForm');
     const status = $('#artifactStatus');
     const results = dialog.querySelector('.audit-results');
@@ -989,8 +1023,8 @@
       if (!kinds.length) return reset('请至少选择一种分类。');
       const query = { directory: fields.get('directory'), min_age_days: Number(fields.get('age')), kinds };
       reset('正在只读扫描…');
-      dialog.setAttribute('aria-busy', 'true');
-      form.querySelector('fieldset').disabled = dialog.querySelector('[data-x]').disabled = true;
+      auditBusy(dialog, true);
+      form.querySelector('fieldset').disabled = true;
       try {
         const data = await api('/api/artifacts/scan', { ...query, limit: 0 });
         scope = { ...query, directory: data.root };
@@ -1008,8 +1042,8 @@
       } catch (error) {
         reset(error.message);
       } finally {
-        dialog.removeAttribute('aria-busy');
-        form.querySelector('fieldset').disabled = dialog.querySelector('[data-x]').disabled = false;
+        auditBusy(dialog, false);
+        form.querySelector('fieldset').disabled = false;
       }
     });
 
@@ -1052,6 +1086,181 @@
         }
       });
     });
+  }
+
+  function sessionDetail(row) {
+    const d = row.digest;
+    const files = entries => entries.map(i =>
+      `<li><bdi>${esc(i.rel_path || i.name)}${i.is_dir ? '/' : ''}</bdi><span>${fmt(i.size_bytes)}</span></li>`
+    ).join('') || '<li>无</li>';
+    const excerpts = d ? `<div class="session-digest">
+      <b>对话摘要</b> · ${esc(d.turns)} 轮 · 调用工具 ${esc(d.tool_calls)} 次 · 脱敏 ${esc(d.redacted_count)} 处${d.truncated ? ' · 已抽样或截断' : ''}
+      <dl>${[['首条需求', d.first_request], ['最近需求', d.last_request], ['最近回复', d.last_reply]]
+        .map(([label, text]) => `<dt>${label}</dt><dd><bdi>${esc(text || '—')}</bdi></dd>`).join('')}</dl>
+    </div>` : '';
+    return `<div class="session-detail">
+      <bdi class="tabular">${esc(row.key)}</bdi> · 聊天记录 ${fmt(row.transcript_bytes)}
+      ${row.last_active ? ' · 最后活动：' + ago(row.last_active) : ''}
+      ${row.last_active ? ' · 最近活动 ' + ago(row.last_active) : ''}
+      ${row.grant_hint ? `<div class="c-warn">${esc(row.permission_reason)} ${esc(row.grant_hint)}</div>` : ''}
+      ${row.note ? `<div>${esc(row.note)}</div>` : ''}
+      ${excerpts}
+      <div class="session-files">
+        <div>最终成果 · 保留<ul>${files(row.deliverables)}</ul></div>
+        <div>中间产物<ul>${files(row.intermediates)}</ul></div>
+      </div>
+    </div>`;
+  }
+
+  // 授权只对一次请求有效，不把摘要、选择或授权状态写入持久存储。
+  function attachSessionAudit(dialog) {
+    const tool = $('#sessionTool'), order = $('#sessionOrder'), refresh = $('#sessionRefresh');
+    const review = $('#sessionReview'), clean = $('#sessionClean');
+    const list = $('#sessionList'), status = $('#sessionStatus');
+    const levels = { low: '低·可清', medium: '中·核对', high: '高·保留' };
+    const denied = i => i.access === 'permission_required' || i.review_status === 'permission_required';
+    const total = rows => fmt(rows.reduce((sum, i) => sum + i.intermediate_bytes, 0));
+    const picked = new Set();
+    let rows = [], visible = [], loaded = false;
+    const selected = () => visible.filter(i => picked.has(i.key));
+    const targets = () => picked.size ? selected() : visible.filter(i => !denied(i));
+
+    function sync() {
+      const chosen = selected();
+      const scope = targets();
+      $('#sessionScope').textContent = `${chosen.length ? '仅勾选' : '当前筛选可访问'} ${scope.length} 个会话`;
+      $('#sessionSelection').textContent = chosen.length ? `已选 ${chosen.length} 个 · 中间产物 ${total(chosen)}` : '未选择';
+      review.disabled = !scope.length;
+      clean.disabled = !chosen.some(i => i.intermediates.length);
+    }
+
+    function render() {
+      const opened = new Set(visible.filter((_, n) => list.children[n].querySelector('details').open).map(i => i.key));
+      visible = rows.filter(i => !tool.value || tool.value === i.tool_name)
+        .sort((a, b) => b[order.value] - a[order.value] || b.total_bytes - a.total_bytes);
+      $('#sessionCount').textContent = loaded ? `${visible.length} 个会话 · 中间产物 ${total(visible)}` : '';
+      const fragment = document.createDocumentFragment();
+      for (const i of visible) {
+        const flags = [
+          i.is_own_session && '[OWN]',
+          denied(i) ? '[无系统权限]' : (i.transcript_consent_required && !i.digest && '[需授权]'),
+        ].filter(Boolean).join(' ');
+        const rating = !denied(i) && levels[i.importance];
+        const node = el('div', 'session-row', `
+          <input type="checkbox" aria-label="选择 ${esc(i.key)}">
+          <details>
+            <summary>
+              <span><b>${esc(i.tool_name)}</b> <span class="audit-tag">${flags}</span>
+                ${rating ? `<b class="level-${esc(i.importance)}">[${rating}]</b>` : ''}
+                <bdi class="session-id">${esc([i.project, i.session_id].filter(Boolean).join(' / ') || i.permission_reason || i.key)}</bdi>
+              </span>
+              <span class="session-size"><b>中间 ${fmt(i.intermediate_bytes)}</b> / 总计 ${fmt(i.total_bytes)}</span>
+              ${i.reasons?.length ? `<span class="session-reasons">${esc(i.reasons.join('；'))}</span>` : ''}
+            </summary>
+          </details>`);
+        const box = node.querySelector('input');
+        box.checked = picked.has(i.key);
+        box.disabled = denied(i);
+        box.addEventListener('change', () => {
+          if (box.checked) picked.add(i.key);
+          else picked.delete(i.key);
+          sync();
+        });
+        const details = node.querySelector('details');
+        details.addEventListener('toggle', () => {
+          if (details.open && details.childElementCount === 1) details.insertAdjacentHTML('beforeend', sessionDetail(i));
+        });
+        details.open = opened.has(i.key);
+        fragment.append(node);
+      }
+      list.replaceChildren(fragment);
+      sync();
+    }
+
+    async function load(read = false) {
+      // 始终发送界面上授权的准确键集，不因服务端新增会话而扩大读取范围。
+      const keys = targets().map(i => i.key);
+      if (read && !keys.length) return;
+      auditBusy(dialog, true);
+      tool.disabled = order.disabled = refresh.disabled = review.disabled = clean.disabled = true;
+      list.disabled = true;
+      status.textContent = read ? '正在只读解析并脱敏…' : '正在读取文件元数据…';
+      try {
+        if (read) {
+          const data = await api('/api/sessions/review', { session_keys: keys, consent_read_transcripts: true, limit: 0 });
+          const updates = new Map(data.sessions.map(i => [i.key, i]));
+          rows = rows.map(i => {
+            const next = updates.get(i.key);
+            if (next && (denied(next) || next.fingerprint !== i.fingerprint)) picked.delete(i.key);
+            return next || i;
+          });
+          status.textContent = `已评估 ${updates.size} 个会话。展开查看脱敏摘要与文件明细，评分仅供核对。`;
+        } else {
+          const data = await api('/api/sessions/list', { limit: 0 });
+          rows = data.sessions;
+          loaded = true;
+          picked.clear();
+          const before = tool.value;
+          const names = [...new Set(rows.map(i => i.tool_name))].sort();
+          tool.replaceChildren(new Option('全部工具', ''), ...names.map(name => new Option(name, name)));
+          if (names.includes(before)) tool.value = before;
+          status.textContent = rows.length ? '列表未读取聊天正文。可勾选会话缩小授权范围，展开查看明细。' : '未发现会话。';
+        }
+        render();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        list.disabled = false;
+        tool.disabled = order.disabled = refresh.disabled = false;
+        auditBusy(dialog, false);
+        sync();
+      }
+    }
+
+    tool.addEventListener('change', () => { picked.clear(); render(); });
+    order.addEventListener('change', render);
+    refresh.addEventListener('click', () => load());
+    review.addEventListener('click', () => load(true));
+    clean.addEventListener('click', () => {
+      const chosen = selected().filter(i => i.intermediates.length);
+      if (!chosen.length) return;
+      const payload = {
+        session_keys: chosen.map(i => i.key), scope: 'intermediates', mode: 'recycle',
+        fingerprints: Object.fromEntries(chosen.map(i => [i.key, i.fingerprint])),
+      };
+      const confirm = modal(`<div class="c-title">仅回收 ${chosen.length} 个会话的中间产物？</div>
+        <div class="modal-body">
+          <div class="c-items">${chosen.map(i => `<div class="c-item"><bdi class="n">${esc(i.key)}</bdi><span class="s">${fmt(i.intermediate_bytes)}</span></div>`).join('')}</div>
+          <div class="c-warn">预计移入${esc(trashName())} ${total(chosen)}。保留聊天记录和最终成果。请先退出对应软件，确认临时草稿和回退快照不再需要。</div>
+        </div>
+        <div class="modal-footer"><button class="btn" data-x autofocus>返回核对</button><button class="btn btn-primary" data-ok>确认回收</button></div>`);
+      confirm.querySelector('[data-ok]').addEventListener('click', async () => {
+        confirm.setAttribute('aria-busy', 'true');
+        confirm.querySelectorAll('button').forEach(b => { b.disabled = true; });
+        confirm.querySelector('[data-ok]').textContent = '正在复核并回收…';
+        let receipt;
+        try {
+          const r = await api('/api/sessions/clean', payload);
+          S.recycled += r.trashed_bytes;
+          if (S.data) renderStats();
+          receipt = `已移入${r.trash_name} ${r.trashed_human} · 已释放 ${r.freed_human} · 失败 ${r.failed} 项 · 拦截 ${r.blocked} 项。`
+            + `清空${r.trash_name}后才释放空间。${r.next_actions.join(' ')}`;
+          for (const i of r.permission_required_items || []) receipt += ` ${i.key}：${i.grant_hint}`;
+        } catch (error) {
+          receipt = error.message + '。不会自动重试。';
+        } finally {
+          picked.clear();
+          rows = [];
+          loaded = false;
+          render();
+          status.textContent = receipt + ' 请刷新列表核对。';
+          confirm.close();
+          refresh.focus();
+        }
+      });
+    });
+    sync();
+    return () => { if (!loaded) load(); };
   }
 
   function selectedItems() {
