@@ -51,6 +51,40 @@ python3 app.py --report
 
 默认移到回收站或废纸篓，**清空后才释放磁盘空间**。回收失败会报告错误，不自动改为永久删除。清理不跟随符号链接或目录联接；末级链接只移除链接本身。逐文件清理跳过受保护的文件名和目录，Codex 还保护数据库和记忆等内容。整项清理会移除整个匹配项，请先检查范围。
 
+## 中间与旧版产物
+
+**内置规则**随常规缓存扫描出现。在 BLOCK 块图或 ASCII 树图中切换「按类型」，选择「中间与旧版产物」即可查看。也可用 `python3 app.py --inspect ag_brain_scratch --format agent` 检视单条规则。除修订快照逐文件计龄外，按每个直接子项内的最新文件计龄。
+
+| 工具 · 规则 ID | 默认级别 / 天数 | 目标及保留边界 |
+| --- | --- | --- |
+| Antigravity · `ag_brain_sys` | 1 / 7 天 | 会话内的执行日志、临时媒体和浏览器沙盒 |
+| Antigravity · `ag_brain_scratch` | 2 / 14 天 | 仅 `brain/*/scratch` 和 `brain/*/browser_evidence`，不含 `~/.gemini/antigravity/scratch` 项目 |
+| Antigravity · `ag_artifact_revs` | 2 / 7 天 | 数字修订快照；保留主文档，缺主文档时保留最大序号 |
+| Codex · `cx_intermediate` | 2 / 14 天 | 历史建议、迁移中间文件及听写记录 |
+| Codex · `cx_artifacts` | 3 / 30 天 | 可视化产物及附件，先另存重要文件 |
+| Codex · `cx_plans` | 3 / 30 天 | 历史计划草稿 |
+| Claude Code · `cc_downloads` | 2 / 14 天 | 临时下载及中间文件 |
+| Claude Code · `cc_plans` | 3 / 30 天 | 历史计划草稿 |
+
+**自定义目录**仅在显式指定后扫描。顶栏「产物审计」→ 填写本地输出目录、天数和分类 → 扫描 → 核对替代版本、原因、修改时间和体积 → 勾选单项或全选 → 核对所选项 → 二次确认回收。默认不勾选文件，整个目录算一项。Web 只支持回收，回执分别列出移入量、已释放量、失败和拦截。
+
+命令行示例（将目录和相对路径替换为实际值）：
+
+```sh
+python3 app.py --artifacts ./output --age 7 --limit 0 --format agent-md
+python3 app.py --artifacts ./output --kind old_version --kind backup --min-size 1KB --format json
+python3 app.py --artifacts ./output --select report_v1.md --select drafts/note.bak --save-plan --format agent
+# 核对全部目标、预计体积和处理方式，取得明确确认后再用返回值执行：
+python3 app.py --apply PLAN_ID --confirm TOKEN --format agent
+```
+
+- `old_version`：同目录按主干和扩展名分组，比较数字版本（如 `v1.10`）、修订号及修改时间。只在有替代文件时列出旧版、副本、草稿；`superseded_by` 指向要保留的文件。常见源码后缀不按版本识别。
+- `backup`：匹配 `.bak`、`.tmp`、编辑器交换文件、未完成下载等。备份可能仍有恢复价值。
+- `intermediate`：编译及测试缓存目录（如 `__pycache__`、`htmlcov`）按最新文件计龄，不重复列出子项；也识别字节码、验证记录、日志和补丁。默认 7 天，`--age 0` 取消普通时间限制，但日志至少 3 天、补丁至少 7 天。
+- 默认向下扫描 6 层。拒绝系统根、系统目录、主目录本身及链接根；跳过链接、版本库元数据、`node_modules`、虚拟环境和受保护内容。模拟模式只能检查 `AICLEAN_FAKE_ROOT` 内的子目录。文件名和时间不能证明文件无用，尤其要核实补丁、附件和整目录内容。
+- `--kind` 和 `--select` 可重复，路径用扫描返回的 `rel_path`（分隔符 `/`）。`--limit` 默认展示 30 项，0 不限；保存计划不允许非零展示上限。**省略精选路径将为全部符合条件的候选生成计划**。产物不支持 `--yes`，默认回收；只有单独明确授权后才能以 `--mode delete` 创建永久删除计划。
+- 计划只保存已识别的选择、条件及校验信息，有效期 30 分钟。执行前重扫，不追加新候选；目标、保留文件或目录内容变化时拦截对应项。请先停止写入并退出相关软件，自定义目录无法推断所属进程。
+
 ## 先试用演示目录
 
 `tools/make_demo.py` 每次都会**重建项目下的 `demo_home`**，请勿在其中存放自己的文件。默认生成 Windows 布局，与 `--fake-root` 的默认路径布局一致。以下命令在 Windows 上把 `python3` 换成 `python` 即可。
@@ -119,7 +153,14 @@ python3 app.py --apply <plan_id> --confirm <confirm_token> --format agent
 {"command": "python3", "args": ["app.py", "--mcp"]}
 ```
 
-先用 `scan_ai_caches`、`inspect_cache_rule`，再用 `plan_cache_clean` 预览；用 `check_running_ai_tools` 复查进程。收到用户明确确认后才调用 `apply_cache_clean`。
+内置规则先用 `scan_ai_caches`、`inspect_cache_rule`，再用 `plan_cache_clean` 预览；用 `check_running_ai_tools` 复查进程。自定义目录使用以下两个只读工具：
+
+| MCP 工具 | 参数示例 |
+| --- | --- |
+| `scan_stale_artifacts` | `{"directory":"./output","min_age_days":7,"kinds":["old_version"],"min_size":"1KB","limit":30}` |
+| `plan_artifact_clean` | `{"directory":"./output","min_age_days":7,"kinds":["old_version"],"rel_paths":["report_v1.md"],"mode":"recycle"}` |
+
+MCP 的扫描限额和大小筛选不会自动传到计划，务必用 `rel_paths` 精选。两种计划都在用户明确确认后才调用 `apply_cache_clean`，参数为 `plan_id` 和 `confirm_token`。
 
 ## 能识别的工具
 
