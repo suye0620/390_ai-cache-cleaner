@@ -27,7 +27,7 @@ class FakeHome(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="aiclean-test-")
         self.addCleanup(tmp.cleanup)
-        self.root = tmp.name
+        self.root = str(Path(tmp.name).resolve())
         env = patch.dict(os.environ, AICLEAN_FAKE_ROOT=self.root, AICLEAN_FAKE_PLATFORM="windows")
         env.start()
         self.addCleanup(env.stop)
@@ -41,7 +41,7 @@ class FakeHome(unittest.TestCase):
         os.makedirs(self.roaming)
 
     def h(self, *parts):
-        return os.path.join(self.home, *parts)
+        return os.path.normpath(os.path.join(self.home, *parts))
 
     def snapshot(self):
         """同时比较小型夹具的路径、时间和内容，包含 home 以外的模拟回收站。"""

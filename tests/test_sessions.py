@@ -13,7 +13,7 @@ from unittest.mock import patch
 from fixtures_cleaner import DAY, FakeHome, write
 from test_agent_and_mcp import AgentHome, call, rpc
 from aicleaner import agent, engine, fsutil, server, sessions, transcripts
-from tools.make_demo import session_examples
+from aicleaner.demo import session_examples
 
 SID = "019cb702-7e78-77ce-8807-12d09fafb53b"
 AG = ".gemini/antigravity/brain/a"
@@ -654,7 +654,7 @@ class TestSessionChannels(AgentHome):
         raw = self.cli("--mcp", stdin=frames)
         self.assertNotIn("hide123", raw)
         results = [json.loads(line) for line in raw.splitlines()]
-        self.assertEqual(len(results[0]["result"]["tools"]), 11)
+        self.assertEqual(len(results[0]["result"]["tools"]), 12)
         self.assertNotIn("对话样本", str(results[1:3]))
         self.assertEqual(results[2]["result"]["structuredContent"]["status"], "consent_required")
         self.assertIn("对话样本 [REDACTED]", str(results[3]))

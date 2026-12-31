@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
@@ -16,9 +17,27 @@ from .rules import RULE_MAP
 from .scanner import Scanner
 
 
+def _resource_root():
+    if hasattr(sys, "_MEIPASS"):
+        return sys._MEIPASS
+    package = os.path.dirname(os.path.abspath(__file__))
+    bundled = os.path.join(package, "_bundle")
+    return bundled if os.path.isdir(bundled) else os.path.dirname(package)
+
+
 def web_dir():
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(base, "web")
+    return os.path.join(_resource_root(), "web")
+
+
+def asset_file(name):
+    """Only serve the public UI files, regardless of the bundle layout."""
+    if name not in ("mark.svg", "app.css", "app.js", "tokens.css", "index.html"):
+        return None
+    root = os.path.join(_resource_root(), "assets") if name == "mark.svg" else web_dir()
+    full = os.path.join(root, name)
+    if os.path.isfile(full) and paths.is_within(os.path.realpath(full), os.path.realpath(root)):
+        return full
+    return None
 
 
 def _integer(value, field):
@@ -152,6 +171,7 @@ class App:
         self.scanner = Scanner()
         self.cleaner = Cleaner()
         self.busy = threading.Lock()
+        self.last_request = time.monotonic()
 
     def start_scan(self, ids=None):
         if not self.busy.acquire(blocking=False):
@@ -187,6 +207,8 @@ def make_handler(app, port_ref):
             pass
 
         def _send(self, code, body, ctype="application/json; charset=utf-8", filename=None):
+            if code == 200:
+                app.last_request = time.monotonic()
             if isinstance(body, (dict, list)):
                 body = json.dumps(body, ensure_ascii=False).encode("utf-8", "backslashreplace")
             elif isinstance(body, str):
@@ -249,14 +271,8 @@ def make_handler(app, port_ref):
                     html = f.read().replace("__TOKEN__", app.token)
                 return self._send(200, html, "text/html; charset=utf-8")
             if route.startswith("/assets/"):
-                name = unquote(route[len("/assets/"):])
-                root = web_dir()
-                if name == "mark.svg":
-                    root = os.path.join(os.path.dirname(root), "assets")
-                full = os.path.normpath(os.path.join(root, name))
-                if ("\0" in name or not paths.is_within(full, root)
-                        or not paths.is_within(os.path.realpath(full), os.path.realpath(root))
-                        or not os.path.isfile(full)):
+                full = asset_file(unquote(route[len("/assets/"):]))
+                if not full:
                     return self._send(404, {"error": "not found"})
                 ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
                 if ctype.startswith("text/") or ctype.endswith("javascript"):
@@ -353,4 +369,4 @@ def serve(port=0):
     return app, httpd, f"http://127.0.0.1:{port_ref[0]}/"
 
 
-__all__ = ["serve", "App", "paths"]
+__all__ = ["serve", "App", "paths", "web_dir", "asset_file"]

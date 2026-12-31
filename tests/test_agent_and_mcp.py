@@ -396,14 +396,15 @@ class TestMCP(AgentHome):
                  priorities=[1, 3], exclude_tools=["claude_code"]), running=True)
         init, ping, listing, scan, inspect, running, plan = [r["result"] for r in responses]
         self.assertEqual(init["protocolVersion"], "2025-06-18")
-        self.assertEqual(init["capabilities"], {"tools": {}})
-        self.assertEqual(init["serverInfo"], {"name": "prune", "version": "2.0.0"})
+        self.assertEqual(init["capabilities"], {"tools": {}, "resources": {}})
+        self.assertEqual(init["serverInfo"], {"name": "prune", "version": "2.1.0"})
         self.assertEqual(ping, {})
         tools = listing["tools"]
         self.assertCountEqual([t["name"] for t in tools], [
             "scan_ai_caches", "inspect_cache_rule", "plan_cache_clean", "apply_cache_clean",
             "check_running_ai_tools", "scan_stale_artifacts", "plan_artifact_clean",
             "list_all_sessions", "detect_ai_reviewers", "review_session_transcripts", "plan_session_clean",
+            "open_prune_ui",
         ])
         for t in tools:
             self.assertEqual(t["annotations"]["destructiveHint"], t["name"] == "apply_cache_clean")

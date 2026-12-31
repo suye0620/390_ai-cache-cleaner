@@ -1,0 +1,152 @@
+name: Release
+
+"on":
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build-apps:
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: macos
+            platform: macos-arm64
+          - os: windows-latest
+            target: windows
+            platform: windows-x64
+          - os: ubuntu-latest
+            target: linux
+            platform: linux-x64
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ".[build]"
+      - run: python packaging/build.py --target ${{ matrix.target }}
+      - name: Start the archived executable from outside the checkout
+        shell: python {0}
+        run: |
+          import subprocess, sys, tarfile, tempfile, tomllib, zipfile
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text("utf-8"))["project"]["version"]
+          base = Path("dist/Prune-${{ matrix.platform }}")
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              if sys.platform == "darwin":
+                  subprocess.run(["hdiutil", "verify", base.with_suffix(".dmg")], check=True)
+                  subprocess.run(["ditto", "-x", "-k", base.with_suffix(".zip"), root], check=True)
+                  exe = root / "Prune.app/Contents/MacOS/Prune"
+              elif sys.platform == "win32":
+                  with zipfile.ZipFile(base.with_suffix(".zip")) as archive:
+                      archive.extract("Prune.exe", root)
+                  exe = root / "Prune.exe"
+                  assert exe.read_bytes() == base.with_suffix(".exe").read_bytes()
+              else:
+                  with tarfile.open(base.with_suffix(".tar.gz")) as archive:
+                      archive.extractall(root, filter="data")
+                  exe = root / "prune"
+                  for name in ("prune.desktop", "install-desktop.sh", "mark.svg"):
+                      assert (root / name).is_file()
+              result = subprocess.run([exe, "--version"], cwd=root, stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=60, check=True)
+              assert result.stdout.strip().endswith(version.encode()), result
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/Prune-${{ matrix.platform }}.*
+          if-no-files-found: error
+          compression-level: 0
+
+  build-packages:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Match the tag to the tested version and commit
+        id: version
+        run: |
+          tag="v$(python -c 'from aicleaner import __version__; print(__version__)')"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Expected release tag $tag" >&2
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build sdist, wheel from sdist, and plugin bundle
+        run: |
+          python -m pip install build
+          python -m build
+          python packaging/build.py --target plugins
+      - name: Verify the installed wheel and plugin archive
+        run: |
+          python -m zipfile -t dist/prune-plugins-*.zip
+          python -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP"
+          python -m pip install --no-deps "$GITHUB_WORKSPACE"/dist/*.whl
+          prune --version
+          prune --describe > manifest.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from aicleaner.server import web_dir, asset_file
+          json.loads(Path("manifest.json").read_bytes())
+          for name in ("index.html", "app.js", "app.css", "tokens.css"):
+              assert (Path(web_dir()) / name).is_file()
+          assert Path(asset_file("mark.svg")).is_file()
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/prune-plugins-*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: [build-apps, build-packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksum all release files
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-packages.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*

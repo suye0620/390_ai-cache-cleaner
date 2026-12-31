@@ -57,6 +57,19 @@ Prune
 
 ## 快速开始
 
+**直接安装。** 从 [GitHub Releases](https://github.com/yoyo-wu98/390_ai-cache-cleaner/releases) 下载对应平台的文件，与同一版本的 `SHA256SUMS.txt` 核对后使用。macOS 打开 DMG，将 Prune 拖入「应用程序」；Windows 运行 EXE；Linux 解压后运行 `./prune`，或用 `sh install-desktop.sh` 添加桌面入口。
+
+**脚本安装。** 在源码目录运行 `sh scripts/install.sh`（macOS / Linux）或 `.\scripts\install.ps1`（PowerShell）。脚本校验下载内容，优先使用 uv 或 pipx 安装 wheel，否则选择原生压缩包。默认取最新发布，可用 `PRUNE_VERSION=v2.1.0` 指定版本，用 `PRUNE_REPO=owner/repo` 切换发布仓库。
+
+**使用已下载的 wheel。** 在 wheel 所在目录任选 uvx 临时运行或 pipx 安装，不需要克隆仓库：
+
+```sh
+uvx --from ./prune_ai-2.1.0-py3-none-any.whl prune --demo
+pipx install ./prune_ai-2.1.0-py3-none-any.whl
+```
+
+安装后运行 `prune` 打开界面、`prune --demo`（或 `prune-demo`）体验模拟数据、`prune --mcp`（或 `prune-mcp`）启动 MCP。可选依赖组 `desktop` 提供 pywebview 桌面窗口。
+
 **Python 3.10+** · 浏览器、CLI 和 MCP 只需标准库。在仓库根目录任选一条，依次为本机界面、隔离演示和只读报告。
 
 **macOS / Linux**
@@ -88,6 +101,10 @@ python app.py --report
 **评审引擎。** 默认「规则初筛」完全离线。点「扫描可用 AI」可查看本地模型、已配置的 API 和已安装的 CLI；扫描不发送会话。选择 AI 后，须另外勾选同意发送脱敏摘要。Web 输入的密钥仅用于本次请求，不保存。AI 失败时保留规则评分。
 
 ## Agent 与 MCP
+
+安装 wheel 后可将下方服务配置替换为 `{"command":"prune-mcp","args":[]}`。支持 MCP Apps 的客户端调用 `open_prune_ui`（参数 `{}`）或 `scan_ai_caches` 即可内嵌显示空间图（`ui://prune/app.html`）。点击方块检视规则，勾选 P1–P3 只生成预览；会话页只列元数据。开发时可用 `PRUNE_MCP_APP_HTML` 指定本地 HTML 文件，重新读取资源即生效。
+
+需要完整界面时，点击「在浏览器中打开完整界面」或调用 `open_prune_ui` 并传 `{"launch_browser":true}`。独立服务只监听本机，返回可点击的链接；闲置 30 分钟后自动退出。默认调用不启动浏览器或 HTTP 服务。
 
 加载 [skills/ai-cache-cleaner/SKILL.md](skills/ai-cache-cleaner/SKILL.md)，或在 MCP 客户端添加以下配置。工作目录不在仓库根目录时，把 `app.py` 换成绝对路径；Windows 可将 `python3` 换成 `python`。
 
@@ -226,7 +243,7 @@ python3 app.py --sessions --session-key KEY --save-plan --format agent
 </details>
 
 <details>
-<summary><strong>跨平台适配、MCP 11 工具清单与测试打包</strong></summary>
+<summary><strong>跨平台适配、MCP 12 工具清单与测试打包</strong></summary>
 
 | 平台 | 识别位置 | 默认去向 | 进程 / 打开位置 |
 | --- | --- | --- | --- |
@@ -238,6 +255,7 @@ python3 app.py --sessions --session-key KEY --save-plan --format agent
 
 | 范围 | 工具 |
 | --- | --- |
+| 可视化 | `open_prune_ui` |
 | 缓存 | `scan_ai_caches` · `inspect_cache_rule` · `plan_cache_clean` |
 | 目录 | `scan_stale_artifacts` · `plan_artifact_clean` |
 | 会话 | `list_all_sessions` · `detect_ai_reviewers` · `review_session_transcripts` · `plan_session_clean` |
@@ -256,10 +274,19 @@ git diff --check
 git diff --check main..HEAD
 ```
 
-Windows 下用 `build.bat` 安装打包工具 PyInstaller 和可选桌面组件 pywebview，生成 `dist\Prune.exe`。Python 包名仍为 `aicleaner`，入口仍为 `app.py`。
+**构建** · 在对应系统的虚拟环境执行，产物默认写入 `dist/`。Windows 仍可用 `build.bat` 生成 `dist\Prune.exe`。
+
+```sh
+python -m pip install build setuptools wheel ".[build]"
+python packaging/build.py --target auto     # 本机应用及压缩包
+python packaging/build.py --target plugins  # 已有插件清单、Skill 及共享运行时
+python -m build                             # sdist、wheel
+```
+
+发布工作流由 `v*` 标签或手动触发，测试通过后构建三平台应用和 Python 包，附带 `SHA256SUMS.txt` 发布至 GitHub Releases。
 
 </details>
 
 ---
 
-<p align="center"><sub>Prune · AI 空间修剪　/　开源项目 · 欢迎提交规则与测试　/　v2.0.0</sub></p>
+<p align="center"><sub>Prune · AI 空间修剪　/　开源项目 · 欢迎提交规则与测试　/　v2.1.0</sub></p>

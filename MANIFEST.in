@@ -1,0 +1,7 @@
+include app.py build.bat requirements.txt tools/preview.py
+include tests/fixtures_cleaner.py
+include .github/workflows/ci.yml .github/workflows/release.yml
+recursive-include scripts *.sh *.ps1
+recursive-include packaging *.py *.desktop *.sh
+recursive-include assets *.ico *.svg *.png *.gif
+recursive-include skills SKILL.md

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Prune
+Comment=Explore AI tool disk usage
+Exec=prune
+Icon=prune
+Terminal=false
+Categories=Utility;System;
