@@ -105,7 +105,9 @@ button { font: inherit; color: inherit; cursor: pointer; letter-spacing: inherit
 input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 .ico { flex-shrink: 0; display: block; }
 .muted { color: var(--text-3); }
-.tabular { font-variant-numeric: tabular-nums; }
+body, button, input, select, textarea, .tabular { font-variant-numeric: tabular-nums; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible,
+a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 /* 按钮：胶囊。默认为次要（灰底），主要为主题蓝 */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 18px; border: 0; background: var(--fill); color: var(--text); border-radius: 99px; font-weight: 500; transition: background 0.15s, transform 0.15s; }
