@@ -4,6 +4,7 @@
     python app.py --browser  用默认浏览器打开
     python app.py --report   只在终端输出扫描报告，不启动界面
     python app.py --clean --tool cursor  预览 Cursor 的安全清理项
+    python app.py --artifacts ./output  只读检查指定目录中的旧版、备份与中间产物
     python app.py --serve --port 8765   只启动本地服务（开发调试用）
 """
 import argparse
@@ -104,8 +105,20 @@ def clean(args, filters):
     return 1 if result["failed"] or blocked else 0
 
 
+def audit_artifacts(args):
+    from aicleaner import artifacts
+
+    filters = dict(min_age_days=7 if args.age is None else args.age, kinds=args.kind,
+                   rel_paths=args.select, min_size=args.min_size)
+    if args.save_plan:
+        result = artifacts.create_artifact_plan(args.artifacts, mode=args.mode, **filters)
+    else:
+        result = artifacts.scan_artifacts(args.artifacts, limit=args.limit, **filters)
+    return _output(result, args.format)
+
+
 def _parse(ap):
-    from aicleaner import agent
+    from aicleaner import agent, artifacts
 
     ap.add_argument("--browser", action="store_true", help="用浏览器打开界面")
     ap.add_argument("--serve", action="store_true", help="只启动本地服务，不打开窗口")
@@ -116,6 +129,7 @@ def _parse(ap):
     action.add_argument("--clean", action="store_true", help="默认只预览优先级 1 的安全清理项")
     action.add_argument("--describe", action="store_true", help="输出 Agent 接口清单")
     action.add_argument("--inspect", metavar="RULE_ID", help="检视单条规则及精确预览")
+    action.add_argument("--artifacts", metavar="DIR", help="只读审计指定目录的旧版、备份与中间产物")
     action.add_argument("--apply", metavar="PLAN_ID", help="执行已确认计划")
     action.add_argument("--mcp", action="store_true", help="启动 MCP stdio 服务")
     ap.add_argument("--json", action="store_true", help="输出 JSON，单独使用时输出扫描报告")
@@ -125,8 +139,10 @@ def _parse(ap):
     ap.add_argument("--rule", action="append", metavar="ID[:DAYS]", help="指定规则和可选天数，可重复")
     ap.add_argument("--exclude-rule", action="append", metavar="ID", help="排除规则，可重复")
     ap.add_argument("--exclude-tool", action="append", metavar="KEY", help="排除工具，可重复")
+    ap.add_argument("--kind", action="append", choices=tuple(artifacts.KINDS), help="指定产物类型，可重复")
+    ap.add_argument("--select", action="append", metavar="REL_PATH", help="按扫描返回的相对路径精选产物，可重复")
     ap.add_argument("--min-size", help="按总占用筛选，如 500KB、10MB、1GB 或字节数")
-    ap.add_argument("--limit", type=int, help="Agent 扫描展示上限，默认 20，0 不限")
+    ap.add_argument("--limit", type=int, help="扫描展示上限，Agent 默认 20，产物审计默认 30，0 不限")
     ap.add_argument("--fast", action="store_true", help="跳过未识别目录")
     ap.add_argument("--verbose", action="store_true", help="Agent 扫描展示更多样本和路径")
     confirm = ap.add_mutually_exclusive_group()
@@ -136,7 +152,7 @@ def _parse(ap):
     ap.add_argument("--confirm", metavar="TOKEN", help="确认执行 --apply 指定的计划")
     ap.add_argument("--allow-running", action="store_true", help="用户单独授权后允许软件运行时执行计划")
     ap.add_argument("--mode", choices=("recycle", "delete"), help="回收或永久删除，默认回收")
-    ap.add_argument("--age", type=int, metavar="DAYS", help="覆盖支持按时间清理的规则天数")
+    ap.add_argument("--age", type=int, metavar="DAYS", help="覆盖规则或产物审计的天数阈值（产物默认 7）")
     a = ap.parse_args()
     if a.port is not None and not 0 <= a.port <= 65535:
         ap.error("--port 必须在 0 到 65535 之间")
@@ -144,10 +160,17 @@ def _parse(ap):
         if not a.fake_root.strip():
             ap.error("--fake-root 不能为空")
         os.environ["AICLEAN_FAKE_ROOT"] = os.path.abspath(a.fake_root)
-    if a.age is not None and not (a.clean or a.inspect is not None):
-        ap.error("--age 需配合 --clean 或 --inspect 使用")
-    if not a.clean and (a.yes or a.dry_run or a.save_plan or a.mode):
-        ap.error("--yes、--dry-run、--save-plan 和 --mode 需配合 --clean 使用")
+    audit = a.artifacts is not None
+    if (a.kind or a.select) and not audit:
+        ap.error("--kind、--select 仅用于 --artifacts")
+    if a.age is not None and not (a.clean or a.inspect is not None or audit):
+        ap.error("--age 需配合 --clean、--inspect 或 --artifacts 使用")
+    if not a.clean and (a.yes or a.dry_run):
+        ap.error("--yes、--dry-run 仅用于 --clean")
+    if not (a.clean or audit) and (a.save_plan or a.mode):
+        ap.error("--save-plan、--mode 需配合 --clean 或 --artifacts 使用")
+    if audit and a.mode and not a.save_plan:
+        ap.error("产物审计仅在 --save-plan 时指定 --mode")
     if a.yes and a.save_plan:
         ap.error("--save-plan 只能预览，不能与 --yes 一起使用")
     if (a.apply is None) != (a.confirm is None) or (a.allow_running and a.apply is None):
@@ -158,20 +181,26 @@ def _parse(ap):
     if a.json and a.format not in ("agent", "agent-md"):
         a.format = "json"
     a.format = a.format or "text"
-    special = a.mcp or a.describe or a.apply is not None or a.inspect is not None
+    special = a.mcp or a.describe or a.apply is not None or a.inspect is not None or audit
     a.report = a.report or bool(explicit and not special and not a.clean)
     if (a.browser or a.serve or a.port is not None) and (special or a.report or a.clean):
         ap.error("界面或端口选项不能与扫描、清理或协议命令一起使用")
     filters = dict(tools=a.tool, priorities=a.priority, rules=a.rule, exclude_tools=a.exclude_tool,
                    exclude_rules=a.exclude_rule)
-    if not (a.clean or a.report) and (any(filters.values()) or a.fast or a.min_size is not None):
+    if audit:
+        if any(filters.values()) or a.fast or a.verbose:
+            ap.error("产物审计不接受缓存规则筛选、--fast 或 --verbose")
+        if a.save_plan and a.limit:
+            ap.error("产物计划须完整列出目标，--limit 仅限制扫描展示；请用 --select 精选目标")
+    elif not (a.clean or a.report) and (any(filters.values()) or a.fast or a.min_size is not None):
         ap.error("筛选参数需配合 --report、--format、--json 或 --clean 使用")
-    if a.limit is not None or a.verbose:
+    if not audit and (a.limit is not None or a.verbose):
         if a.format not in ("agent", "agent-md") or not (a.report or (a.clean and not a.yes)):
             ap.error("--limit、--verbose 仅用于 Agent 扫描或预览视图，不限制实际执行范围")
-        if a.limit is not None and a.limit < 0:
-            ap.error("--limit 必须是非负整数")
-    a.limit = 20 if a.limit is None else a.limit
+    if a.limit is not None and a.limit < 0:
+        ap.error("--limit 必须是非负整数")
+    if a.limit is None:
+        a.limit = 30 if audit else 20
     a.min_size = agent.parse_size(a.min_size if a.min_size is not None else 0)
     a.mode = a.mode or "recycle"
     return a, filters
@@ -203,6 +232,8 @@ def main():
             return _json(agent.schema_manifest())
         if args.inspect is not None:
             return _output(agent.inspect_rule(args.inspect, args.age), args.format)
+        if args.artifacts is not None:
+            return audit_artifacts(args)
         if args.apply is not None:
             result = agent.apply_plan(args.apply, args.confirm, allow_running=args.allow_running)
             _output(result, args.format)

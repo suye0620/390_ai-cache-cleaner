@@ -1,4 +1,4 @@
-"""CLI 和 MCP 共享的选择、展示与一次性清理计划；不接收外部目标路径。"""
+"""CLI 和 MCP 共享的选择、展示与一次性清理计划。执行目标由引擎重新识别。"""
 import hashlib
 import hmac
 import json
@@ -11,13 +11,14 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import APP_NAME, __version__, engine, fsutil, paths
+from . import APP_NAME, __version__, artifacts, engine, fsutil, paths
 from .cleaner import Cleaner
 from .fsutil import format_size as fmt
 from .rules import AGE_STEPS, CATEGORIES, PRIORITIES, RULE_MAP, RULES, TOOL_MAP
 from .scanner import Scanner, TOOL_NAMES, disk_info
 
 SCHEMA_VERSION = "1.0"
+create_artifact_plan = artifacts.create_artifact_plan
 
 
 def schema_manifest():
@@ -33,6 +34,8 @@ def schema_manifest():
             "scan": "python3 app.py --format agent [--tool KEY] [--priority N] [--fast] [--min-size 10MB] [--limit 20]",
             "inspect": "python3 app.py --inspect ID [--age DAYS] --format agent",
             "plan": "python3 app.py --clean --rule ID[:DAYS] --save-plan --format agent",
+            "artifacts": ("python3 app.py --artifacts DIR [--age 7] [--kind old_version|backup|intermediate] "
+                          "[--select REL_PATH] [--min-size 1KB] [--limit 30 | --save-plan --mode recycle] --format agent"),
             "apply": "python3 app.py --apply PLAN_ID --confirm TOKEN --format agent",
         },
         "tools": [{"key": k, "name": n} for k, n in TOOL_NAMES.items()],
@@ -427,7 +430,13 @@ def receipt(result):
 
 def format_agent_markdown(envelope):
     e = envelope
-    if e["action"] == "scan":
+    if e["action"] == "artifacts" or (e["action"] == "plan" and e.get("plan_type") == "artifact"):
+        lines = [e["presentation"]["markdown"]]
+        if "apply_command" in e:
+            lines.append(f"\n仅在明确确认后执行（{e['ttl_sec']} 秒内）：`{e['apply_command']}`")
+        else:
+            lines.extend(a["message"] for a in e["recommended_actions"])
+    elif e["action"] == "scan":
         text = _scan_markdown(e["summary"], e["items"], detail=True, verbose=e["filters"]["verbose"])
         lines = [text, "", "## 推荐下一步"]
         for action in e["recommended_actions"]:
@@ -473,6 +482,7 @@ def format_agent_markdown(envelope):
 # ---------------------------------------------------------- 一次性计划
 
 _PLAN_ID = re.compile(r"pln_[0-9a-f]{8}")
+_MAX_PLAN_BYTES = 1_000_000
 
 
 def _plan_dir():
@@ -497,7 +507,7 @@ def _plan_dir():
 
 def _load(path):
     st = path.lstat()
-    if not stat.S_ISREG(st.st_mode) or fsutil.is_link(path) or st.st_size > 1_000_000:
+    if not stat.S_ISREG(st.st_mode) or fsutil.is_link(path) or st.st_size > _MAX_PLAN_BYTES:
         raise ValueError("无效的计划文件")
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(fd, encoding="utf-8") as f:
@@ -540,14 +550,20 @@ def create_plan(requests, mode="recycle", ttl_sec=1800):
         raise ValueError("没有可供计划的规则")
     requests = [{"id": rid, "age": age} for rid, age in ages.items()]
     envelope = preview_clean(requests, mode)
+    body = dict(requests=requests, mode=mode, summary=_snapshot(envelope))
+    return _save_plan(envelope, body, ttl_sec)
+
+
+def _save_plan(envelope, body, ttl_sec):
     directory = _plan_dir()
     _expire_old(directory)
     now = time.time()
     plan_id = "pln_" + secrets.token_hex(4)
-    body = dict(requests=requests, mode=mode, created_at=now, expires_at=now + ttl_sec,
-                summary=_snapshot(envelope))
+    body = dict(body, created_at=now, expires_at=now + ttl_sec)
     token = hashlib.sha256(_canonical(body) + secrets.token_bytes(32)).hexdigest()[:16]
     data = _canonical(dict(body, token_hash=_token_hash(plan_id, token, body)))
+    if len(data) > _MAX_PLAN_BYTES:
+        raise ValueError("计划过大，请缩小范围后分批确认")
     path = directory / (plan_id + ".json")
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "wb") as stream:
@@ -576,24 +592,33 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
             return _blocked("确认令牌不匹配或计划已变更，请重新预览。")
         if body["expires_at"] <= time.time():
             return _blocked("计划已过期，请重新预览。", "expired")
-        requests, mode = body["requests"], body["mode"]
-        if mode not in ("recycle", "delete") or not _rule_ages(requests, clean=True):
+        mode = body["mode"]
+        if mode not in ("recycle", "delete"):
             return _blocked("计划请求无效。")
-        running = check_running_tools({RULE_MAP[q["id"]].tool for q in requests})
-        if running and not allow_running:
-            cmd = _command(f"--apply {plan_id} --confirm {confirm_token}")
-            names = "、".join(t["name"] for t in running)
-            return _blocked(f"{names} 仍在运行，请退出后重试。仅经单独确认才可强制执行。",
-                            "blocked_running", running_tools=running, retry_command=cmd,
-                            force_command=cmd + " --allow-running")
-        if _snapshot(engine.preview_many(requests, limit=0)) != body["summary"]:
-            return _blocked("目标数量、体积或拦截情况已变化，请重新预览并确认。")
+        is_artifact = body.get("plan_type") == "artifact"
+        if is_artifact:
+            current = artifacts.revalidate(body)
+        else:
+            requests = body["requests"]
+            if not _rule_ages(requests, clean=True):
+                return _blocked("计划请求无效。")
+            running = check_running_tools({RULE_MAP[q["id"]].tool for q in requests})
+            if running and not allow_running:
+                cmd = _command(f"--apply {plan_id} --confirm {confirm_token}")
+                names = "、".join(t["name"] for t in running)
+                return _blocked(f"{names} 仍在运行，请退出后重试。仅经单独确认才可强制执行。",
+                                "blocked_running", running_tools=running, retry_command=cmd,
+                                force_command=cmd + " --allow-running")
+            if _snapshot(engine.preview_many(requests, limit=0)) != body["summary"]:
+                return _blocked("目标数量、体积或拦截情况已变化，请重新预览并确认。")
         if body["expires_at"] <= time.time():
             return _blocked("计划已过期，请重新预览。", "expired")
         # 原子消费在清理之前：并发申请只有成功 unlink 的进程可执行，失败也不重放。
         path.unlink()
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return _blocked("计划不存在、已使用或无法验证，请重新预览。")
+    if is_artifact:
+        return dict(receipt(artifacts.execute(body, current)), plan_id=plan_id, plan_type="artifact")
     cleaner = Cleaner()
     cleaner.run(requests, mode)
     return dict(receipt(cleaner.status()["report"]), plan_id=plan_id)

@@ -2,7 +2,7 @@
 import json
 import sys
 
-from . import __version__, agent
+from . import __version__, agent, artifacts
 from .rules import TOOL_MAP
 
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -31,10 +31,14 @@ _TOOLS = _array({"type": "string", "enum": list(TOOL_MAP)})
 _FILTERS = {"tools": _TOOLS, "exclude_tools": _TOOLS, "exclude_rules": _array(_TEXT),
             "priorities": _array({"type": "integer", "enum": [1, 2, 3, 4, 5]})}
 _RULE = _object({"id": _TEXT, "age": _NUMBER}, ["id"])
+_ARTIFACT_FILTERS = {"directory": _TEXT, "min_age_days": dict(_NUMBER, default=7),
+                     "kinds": _array({"type": "string", "enum": list(artifacts.KINDS)})}
+_MODE = {"type": "string", "enum": ["recycle", "delete"], "default": "recycle"}
+_SIZE = {"anyOf": [_NUMBER, _TEXT]}
 
 TOOLS = [
     _tool("scan_ai_caches", "只读扫描 AI 缓存。min_size 可用字节或 10MB；limit=0 不限，fast 跳过未识别目录。",
-          {**_FILTERS, "min_size": {"anyOf": [_NUMBER, _TEXT]}, "limit": dict(_NUMBER, default=20),
+          {**_FILTERS, "min_size": _SIZE, "limit": dict(_NUMBER, default=20),
            "fast": _FLAG, "verbose": _FLAG}),
     _tool("inspect_cache_rule", "只读检查单条规则的影响、时间分档和指定天数的精确清理预览。",
           {"rule_id": _TEXT, "age_days": _NUMBER, "sample_limit": dict(_NUMBER, default=10)},
@@ -43,7 +47,13 @@ TOOLS = [
           "默认只选 1 级。展示范围、模式和风险，等待用户明确确认后才能执行。",
           {**_FILTERS, "priorities": _array({"type": "integer", "enum": [1, 2, 3]}),
            "rules": {"anyOf": [_TEXT, _array({"anyOf": [_TEXT, _RULE]})]}, "age_days": _NUMBER,
-           "mode": {"type": "string", "enum": ["recycle", "delete"], "default": "recycle"}}),
+           "mode": _MODE}),
+    _tool("scan_stale_artifacts", "只读审计指定目录的旧版、备份与中间产物。结合替代文件和原因逐项核对。"
+          "min_size 可用字节或 10MB；limit=0 不限。",
+          {**_ARTIFACT_FILTERS, "min_size": _SIZE, "limit": dict(_NUMBER, default=30)}, ["directory"]),
+    _tool("plan_artifact_clean", "重扫并保存只读产物计划。用 rel_paths 精选扫描返回的相对路径；"
+          "省略则包含全部匹配项，不继承扫描的大小和数量限制。须用户明确确认后才能用 apply_cache_clean 执行。",
+          {**_ARTIFACT_FILTERS, "rel_paths": _array(_TEXT), "mode": _MODE}, ["directory"]),
     _tool("apply_cache_clean", "仅在用户明确确认后执行一次计划。若软件运行中请先退出，"
           "只有用户另行明确允许时才传 allow_running=true。",
           {"plan_id": _TEXT, "confirm_token": _TEXT, "allow_running": _FLAG},
@@ -101,6 +111,10 @@ def _call(params):
         filters = {k: v for k, v in args.items() if k != "mode"}
         requests = agent.select_requests(**filters)
         data = agent.create_plan(requests, mode=args.get("mode", "recycle"))
+    elif name == "scan_stale_artifacts":
+        data = artifacts.scan_artifacts(**args)
+    elif name == "plan_artifact_clean":
+        data = artifacts.create_artifact_plan(**args)
     elif name == "apply_cache_clean":
         data = agent.apply_plan(**args)
     else:

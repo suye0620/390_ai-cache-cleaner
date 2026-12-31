@@ -393,7 +393,10 @@ class TestMCP(AgentHome):
         self.assertIn("serverInfo", init)
         self.assertEqual(ping, {})
         tools = listing["tools"]
-        self.assertEqual(len(tools), 5)
+        self.assertCountEqual([t["name"] for t in tools], [
+            "scan_ai_caches", "inspect_cache_rule", "plan_cache_clean", "apply_cache_clean",
+            "check_running_ai_tools", "scan_stale_artifacts", "plan_artifact_clean",
+        ])
         for t in tools:
             self.assertEqual(t["annotations"]["destructiveHint"], t["name"] == "apply_cache_clean")
             self.assertEqual(t["annotations"]["readOnlyHint"], t["name"] != "apply_cache_clean")
