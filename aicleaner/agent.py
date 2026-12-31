@@ -7,6 +7,7 @@ import re
 import secrets
 import shlex
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ create_session_plan = sessions.create_session_plan
 
 def schema_manifest():
     disk = disk_info()
-    return {
+    manifest = {
         "name": APP_NAME, "version": __version__, "schema_version": SCHEMA_VERSION,
         "platform": disk["platform"], "trash_name": disk["trash_name"],
         "exit_codes": {"0": "成功", "1": "部分失败或拦截", "2": "参数错误",
@@ -32,6 +33,10 @@ def schema_manifest():
         "workflow": ["Scan/Inspect：检查占用与影响", "Plan & Confirm：预览并取得用户明确确认",
                      "Apply：仅执行确认过的计划"],
         "commands": {
+            "demo": "python3 app.py --demo",
+            "statusline": "python3 app.py --statusline [--harness KEY] [--status-format json]",
+            "tray": "python3 app.py --tray",
+            "open_ui": "python3 app.py --open-ui",
             "scan": "python3 app.py --format agent [--tool KEY] [--priority N] [--fast] [--min-size 10MB] [--limit 20]",
             "inspect": "python3 app.py --inspect ID [--age DAYS] --format agent",
             "plan": "python3 app.py --clean --rule ID[:DAYS] --save-plan --format agent",
@@ -53,8 +58,18 @@ def schema_manifest():
                      "consent": "列出不读正文。跨会话读取、向 AI 发送脱敏摘要、清理须分别明确授权。"},
         "tools": [{"key": k, "name": n} for k, n in TOOL_NAMES.items()],
         "priorities": {str(k): dict(v, cleanable=k <= 3) for k, v in PRIORITIES.items()},
-        "mcp": {"command": "python3", "args": ["app.py", "--mcp"]},
+        "mcp": {"command": "python3", "args": ["app.py", "--mcp"],
+                "ui": "open_prune_ui", "resource": "ui://prune/app.html"},
     }
+    if _installed():
+        manifest["mcp"].update(command="prune", args=["--mcp"])
+        manifest["commands"] = {key: cmd.replace("python3 app.py", "prune")
+                                for key, cmd in manifest["commands"].items()}
+    return manifest
+
+
+def _installed():
+    return getattr(sys, "frozen", False) or Path(__file__).with_name("_bundle").is_dir()
 
 
 def _natural(value, label):
@@ -170,11 +185,21 @@ def scan_result(*, rules=None, tools=None, priorities=None, exclude_rules=None, 
     return result
 
 
-def scan_caches(*, min_size=0, limit=20, verbose=False, **filters):
+def scan_caches(*, min_size=0, limit=20, verbose=False, telemetry=False,
+                harness=None, current_session=None, **filters):
     minimum = parse_size(min_size)
     _natural(limit, "--limit")
-    return format_agent_scan(scan_result(**filters), min_size=minimum, limit=limit,
-                             verbose=verbose, filters=filters)
+    result = scan_result(**filters)
+    data = format_agent_scan(result, min_size=minimum, limit=limit, verbose=verbose, filters=filters)
+    if telemetry:
+        from .statusline import scan_scopes
+        data.update(scan_scopes(result, filters, harness, current_session))
+        # Preserve explicitly requested scopes when the embedded app refreshes.
+        if harness:
+            data["filters"]["harness"] = harness
+        if current_session:
+            data["filters"]["current_session"] = current_session
+    return data
 
 
 def cleanable_size(item):
@@ -235,15 +260,19 @@ def check_running_tools(tools=None):
             for t in Scanner().refresh_processes() if t["running"] and (tools is None or t["key"] in tools)]
 
 
+def _quote(path):
+    return "'" + path.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(path)
+
+
 def _command(args):
     """复制下一步命令时仍留在相同模拟根目录，不能意外换到真实 home。"""
-    command = "python3 app.py " + args + " --format agent"
+    launcher = "prune" if _installed() else "python3 app.py"
+    if getattr(sys, "frozen", False):
+        launcher = ("& " if os.name == "nt" else "") + _quote(sys.executable)
+    command = launcher + " " + args + " --format agent"
     root = os.getenv("AICLEAN_FAKE_ROOT")
     if root:
-        path = os.path.abspath(root)
-        # Windows 文档示例使用 PowerShell，POSIX 使用 shell。
-        quoted = "'" + path.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(path)
-        command += " --fake-root " + quoted
+        command += " --fake-root " + _quote(os.path.abspath(root))
     return command
 
 

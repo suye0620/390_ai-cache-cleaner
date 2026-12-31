@@ -3,22 +3,111 @@ import html
 import json
 import mimetypes
 import os
+import queue
+import re
 import secrets
 import subprocess
 import sys
 import threading
+import time
+import webbrowser
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
-from . import APP_NAME, REPORT_TITLE, agent, ai_review, artifacts, engine, fsutil, paths, sessions
+from . import APP_NAME, REPORT_TITLE, agent, ai_review, artifacts, engine, fsutil, paths, runtime_cache, sessions
 from .cleaner import Cleaner
 from .rules import RULE_MAP
 from .scanner import Scanner
 
+_UI_RECORD = "ui-server.json"
+_LOOPBACK = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/")
+
+
+def running_ui_url():
+    """Only reuse a live Prune server. Never follow redirects or use HTTP proxies."""
+    record = runtime_cache.read_json(_UI_RECORD) or {}
+    url, pid = record.get("url"), record.get("pid")
+    match = _LOOPBACK.fullmatch(url) if isinstance(url, str) else None
+    if not match or int(match[1]) > 65535 or type(pid) is not int or pid <= 0:
+        return None
+    conn = HTTPConnection("127.0.0.1", int(match[1]), timeout=0.3)
+    try:
+        conn.request("GET", "/", headers={"Host": f"127.0.0.1:{match[1]}"})
+        with conn.getresponse() as response:
+            if response.status == 200 and response.getheader("Server", "").partition(" ")[0] == APP_NAME:
+                return url
+    except (OSError, HTTPException):
+        pass
+    finally:
+        conn.close()
+    return None
+
+
+def _spawn_ui(port):
+    """Wait for the child's bound loopback URL, never share the caller's pipes."""
+    command = runtime_cache.cli_command() + ["--serve", "--port", str(port)]
+    options = runtime_cache.detached_options()
+    options["env"]["PRUNE_UI_CHILD"] = "1"
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, **options)
+    ready = queue.Queue()
+
+    def handshake():
+        with proc.stdout:
+            ready.put(proc.stdout.readline(512))
+        proc.wait()  # Reap the detached child if the host outlives it.
+
+    threading.Thread(target=handshake, daemon=True).start()
+    try:
+        line = ready.get(timeout=8)
+    except queue.Empty:
+        line = b""
+    match = _LOOPBACK.fullmatch(line.strip().decode("ascii", "replace"))
+    if not match or int(match[1]) > 65535 or (port and int(match[1]) != port):
+        if proc.poll() is None:
+            proc.kill()
+        raise OSError("Prune 本地服务启动失败")
+    return match[0]
+
+
+def open_ui(port=0, *, spawn=None):
+    """Return (URL, browser opened); serialize cold starts across launchers."""
+    url = running_ui_url()
+    if not url:
+        with runtime_cache.locked("ui-launch.lock", timeout=9) as lock:
+            url = running_ui_url()
+            if not url:
+                if lock is None:
+                    raise OSError("无法锁定 Prune 本地服务启动文件")
+                url = (spawn or _spawn_ui)(port)
+    try:
+        opened = bool(webbrowser.open(url))
+    except (OSError, webbrowser.Error):
+        opened = False
+    return url, opened
+
+
+def _resource_root():
+    if hasattr(sys, "_MEIPASS"):
+        return sys._MEIPASS
+    package = os.path.dirname(os.path.abspath(__file__))
+    bundled = os.path.join(package, "_bundle")
+    return bundled if os.path.isdir(bundled) else os.path.dirname(package)
+
 
 def web_dir():
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(base, "web")
+    return os.path.join(_resource_root(), "web")
+
+
+def asset_file(name):
+    """Only serve the public UI files, regardless of the bundle layout."""
+    if name not in ("mark.svg", "app.css", "app.js", "tokens.css", "index.html"):
+        return None
+    root = os.path.join(_resource_root(), "assets") if name == "mark.svg" else web_dir()
+    full = os.path.join(root, name)
+    if os.path.isfile(full) and paths.is_within(os.path.realpath(full), os.path.realpath(root)):
+        return full
+    return None
 
 
 def _integer(value, field):
@@ -152,6 +241,7 @@ class App:
         self.scanner = Scanner()
         self.cleaner = Cleaner()
         self.busy = threading.Lock()
+        self.last_request = time.monotonic()
 
     def start_scan(self, ids=None):
         if not self.busy.acquire(blocking=False):
@@ -187,6 +277,8 @@ def make_handler(app, port_ref):
             pass
 
         def _send(self, code, body, ctype="application/json; charset=utf-8", filename=None):
+            if code == 200:
+                app.last_request = time.monotonic()
             if isinstance(body, (dict, list)):
                 body = json.dumps(body, ensure_ascii=False).encode("utf-8", "backslashreplace")
             elif isinstance(body, str):
@@ -249,14 +341,8 @@ def make_handler(app, port_ref):
                     html = f.read().replace("__TOKEN__", app.token)
                 return self._send(200, html, "text/html; charset=utf-8")
             if route.startswith("/assets/"):
-                name = unquote(route[len("/assets/"):])
-                root = web_dir()
-                if name == "mark.svg":
-                    root = os.path.join(os.path.dirname(root), "assets")
-                full = os.path.normpath(os.path.join(root, name))
-                if ("\0" in name or not paths.is_within(full, root)
-                        or not paths.is_within(os.path.realpath(full), os.path.realpath(root))
-                        or not os.path.isfile(full)):
+                full = asset_file(unquote(route[len("/assets/"):]))
+                if not full:
                     return self._send(404, {"error": "not found"})
                 ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
                 if ctype.startswith("text/") or ctype.endswith("javascript"):
@@ -344,13 +430,27 @@ def make_handler(app, port_ref):
     return Handler
 
 
+class _UiServer(ThreadingHTTPServer):
+    record = None
+
+    def server_close(self):
+        super().server_close()
+        if self.record:
+            runtime_cache.remove_json(_UI_RECORD, self.record)
+            self.record = None
+
+
 def serve(port=0):
     app = App()
     port_ref = [port]
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, port_ref))
+    httpd = _UiServer(("127.0.0.1", port), make_handler(app, port_ref))
     port_ref[0] = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    return app, httpd, f"http://127.0.0.1:{port_ref[0]}/"
+    url = f"http://127.0.0.1:{port_ref[0]}/"
+    record = {"url": url, "pid": os.getpid()}
+    if runtime_cache.write_json(_UI_RECORD, record):
+        httpd.record = record
+    return app, httpd, url
 
 
-__all__ = ["serve", "App", "paths"]
+__all__ = ["serve", "App", "paths", "web_dir", "asset_file", "running_ui_url", "open_ui"]

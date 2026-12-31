@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prune-ai"
+version = "2.1.0"
+description = "Prune — local AI cache, artifact and session inspector"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+desktop = ["pywebview>=5.0"]
+build = ["pyinstaller>=6.0", "pywebview>=5.0"]
+
+[project.scripts]
+prune = "aicleaner.cli:main"
+prune-mcp = "aicleaner.cli:main_mcp"
+prune-demo = "aicleaner.cli:main_demo"
+
+# Map the original asset directories into the wheel, never into the checkout.
+[tool.setuptools]
+packages = ["aicleaner", "aicleaner._bundle"]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+# Keep app.py and the plugin's resources in the same layout as the checkout.
+"aicleaner._bundle" = "."
+
+[tool.setuptools.package-data]
+"aicleaner._bundle" = [
+    "plugin.json", "mcp_config.json", "assets/mark.svg", "assets/logo.svg",
+    "rules/AGENTS.md", "skills/ai-cache-cleaner/SKILL.md",
+    "web/index.html", "web/app.js", "web/app.css", "web/tokens.css",
+]

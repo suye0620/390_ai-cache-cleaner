@@ -3,7 +3,9 @@ import json
 import sys
 
 from . import __version__, agent, ai_review, artifacts, sessions
+from .mcp_app import UI_MIME, UI_URI, render_mcp_app_html
 from .rules import TOOL_MAP
+from .server import _spawn_ui, open_ui
 
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MAX_FRAME = 1_000_000
@@ -18,8 +20,9 @@ def _array(items):
     return {"type": "array", "items": items, "minItems": 1}
 
 
-def _tool(name, description, properties, required=(), *, destructive=False, open_world=False):
+def _tool(name, description, properties, required=(), *, destructive=False, open_world=False, meta=None):
     return {"name": name, "description": description, "inputSchema": _object(properties, required),
+            **({"_meta": meta} if meta else {}),
             "annotations": {"readOnlyHint": not destructive, "destructiveHint": destructive,
                             "openWorldHint": open_world}}
 
@@ -37,11 +40,15 @@ _MODE = {"type": "string", "enum": ["recycle", "delete"], "default": "recycle"}
 _SIZE = {"anyOf": [_NUMBER, _TEXT]}
 _SESSION_FILTERS = {"tools": _array({"type": "string", "enum": list(sessions.SESSION_TOOLS)}),
                     "min_age_days": dict(_NUMBER, default=0), "min_size": _SIZE}
+_SCOPES = {"harness": _TEXT, "current_session": _TEXT}
+_UI = {"resourceUri": UI_URI}
+_RESOURCE = {"uri": UI_URI, "name": "Prune Visual Space Map", "mimeType": UI_MIME,
+             "description": "Interactive ASCII Cartography disk map and cache/session inspector"}
 
 TOOLS = [
     _tool("scan_ai_caches", "只读扫描 AI 缓存。min_size 可用字节或 10MB；limit=0 不限，fast 跳过未识别目录。",
-          {**_FILTERS, "min_size": _SIZE, "limit": dict(_NUMBER, default=20),
-           "fast": _FLAG, "verbose": _FLAG}),
+          {**_FILTERS, **_SCOPES, "min_size": _SIZE, "limit": dict(_NUMBER, default=20),
+           "fast": _FLAG, "verbose": _FLAG}, meta={"ui": _UI}),
     _tool("inspect_cache_rule", "只读检查单条规则的影响、时间分档和指定天数的精确清理预览。",
           {"rule_id": _TEXT, "age_days": _NUMBER, "sample_limit": dict(_NUMBER, default=10)},
           ["rule_id"]),
@@ -79,6 +86,13 @@ TOOLS = [
           ["plan_id", "confirm_token"], destructive=True),
     _tool("check_running_ai_tools", "只读刷新运行中的 AI 工具与进程名，不扫描文件。",
           {"tools": _TOOLS}),
+    _tool("open_prune_ui", "只读显示 Prune 空间图。仅 launch_browser=true 时复用或启动本地服务并打开浏览器。",
+          {**_SCOPES, "tools": _TOOLS, "fast": dict(_FLAG, default=True), "launch_browser": _FLAG,
+           "port": dict(_NUMBER, maximum=65535, default=0)},
+          meta={"ui": _UI, "com.google.antigravity/ui": {"entrypoints": [
+              {"type": "aux_pane", "title": "Prune", "hideFloatingComposer": True},
+              {"type": "global", "title": "Prune"},
+          ]}}),
 ]
 
 
@@ -102,6 +116,8 @@ def _validate(value, schema, key="arguments"):
             _validate(item, spec["items"], key)
     elif kind == "integer" and value < spec.get("minimum", 0):
         raise ValueError(f"{key} 必须是非负整数")
+    elif kind == "integer" and "maximum" in spec and value > spec["maximum"]:
+        raise ValueError(f"{key} 超出范围")
     elif kind == "string" and not value.strip():
         raise ValueError(f"{key} 不能为空")
 
@@ -115,6 +131,29 @@ def _result(data, summary):
             "structuredContent": data, "isError": data.get("status", "ok") != "ok"}
 
 
+def _open_ui(tools=None, fast=True, launch_browser=False, port=0, harness=None, current_session=None):
+    # Open immediately, even when the subsequent scan is expensive.
+    if launch_browser:
+        url, opened = open_ui(port, spawn=_spawn_ui)
+    if tools:
+        tools = list(dict.fromkeys(tools))
+    data = agent.scan_caches(tools=tools, fast=fast, limit=30, telemetry=True,
+                             harness=harness, current_session=current_session)
+    # The protocol also carries a JSON text copy. Keep the totals and all tiles
+    # even when exceptionally long sample paths exceed the inline budget.
+    if len(_json(data).encode("utf-8", "backslashreplace")) > 300_000:
+        for item in data["items"]:
+            item.pop("paths", None)
+            item.pop("top", None)
+        data.pop("recommended_actions", None)
+        data["samples_omitted"] = True
+    summary = data["presentation"]["markdown"]
+    if launch_browser:
+        data.update(ui_url=url, browser_opened=opened)
+        summary = f"[在浏览器中打开 Prune / Open Full Web UI]({url})\n\n{summary}"
+    return _result(data, summary)
+
+
 def _call(params):
     name = params.get("name")
     tool = next((t for t in TOOLS if t["name"] == name), None)
@@ -122,8 +161,13 @@ def _call(params):
         raise ValueError("未知工具或无效的 tools/call 参数")
     args = params.get("arguments", {})
     _validate(args, tool["inputSchema"])
+    if "harness" in args:
+        from .statusline import harness_key
+        harness_key(args["harness"])
+    if name == "open_prune_ui":
+        return _open_ui(**args)
     if name == "scan_ai_caches":
-        data = agent.scan_caches(**args)
+        data = agent.scan_caches(telemetry=True, **args)
     elif name == "inspect_cache_rule":
         data = agent.inspect_rule(args["rule_id"], args.get("age_days"), args.get("sample_limit", 10))
     elif name == "plan_cache_clean":
@@ -178,14 +222,19 @@ def _dispatch(msg):
                     or not isinstance(params.get("clientInfo", {}), dict)):
                 raise ValueError("初始化参数无效")
             result = {"protocolVersion": version if version in _VERSIONS else _VERSIONS[0],
-                      "capabilities": {"tools": {}},
+                      "capabilities": {"tools": {}, "resources": {}},
                       "serverInfo": {"name": "prune", "version": __version__}}
         elif method == "ping":
             result = {}
-        elif method == "tools/list":
+        elif method in ("tools/list", "resources/list"):
             if not isinstance(params.get("cursor", ""), str):
                 raise ValueError("cursor 必须是字符串")
-            result = {"tools": TOOLS}
+            result = {"tools": TOOLS} if method == "tools/list" else {"resources": [_RESOURCE]}
+        elif method == "resources/read":
+            if params.get("uri") != UI_URI:
+                raise ValueError("未知资源 URI")
+            result = {"contents": [{"uri": UI_URI, "mimeType": UI_MIME, "text": render_mcp_app_html(),
+                                    "_meta": {"ui": {"prefersBorder": False}}}]}
         elif method == "tools/call":
             result = _call(params)
         else:

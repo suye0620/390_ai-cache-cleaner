@@ -10,16 +10,9 @@ import time
 import uuid
 from urllib.parse import quote_from_bytes
 
-from . import paths
+from . import format_size, paths
 
 REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
-
-
-def format_size(n):
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(n) < 1024 or unit == "TB":
-            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
-        n /= 1024
 
 
 def _link_stat(st):

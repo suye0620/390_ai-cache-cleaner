@@ -182,7 +182,7 @@ class TestCLI(SampleHome):
         return run.stderr if code else run.stdout
 
     def test_version_report_and_filters(self):
-        self.assertEqual(self.cli("--version").strip(), "app.py 2.0.0")
+        self.assertEqual(self.cli("--version").strip(), "app.py 2.1.0")
         report = self.cli("--report")
         self.assertIn("Claude Code / 通用缓存", report)
         self.assertIn("Codex / 日志", report)

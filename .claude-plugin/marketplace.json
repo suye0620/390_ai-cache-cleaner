@@ -1,0 +1,15 @@
+{
+  "name": "prune-marketplace",
+  "owner": {"name": "yoyo-wu98"},
+  "metadata": {
+    "description": "Prune: local disk cleaner, stale artifact auditor, and session reviewer for 28 AI tools."
+  },
+  "plugins": [
+    {
+      "name": "prune",
+      "description": "Local disk cleaner and session auditor for 28 AI coding and desktop tools, with embedded visual treemap UI and safe two-step trash cleanup.",
+      "source": "./",
+      "strict": true
+    }
+  ]
+}
