@@ -46,7 +46,7 @@
 
 ```text
 Prune
-  ├─ 01  Rules       154 条内置规则，定位缓存、日志、模型与产物
+  ├─ 01  Rules       193 条内置规则，定位缓存、日志、模型与产物
   ├─ 02  Directory   指定输出目录，找出同族旧版、备份与中间产物
   └─ 03  Sessions    按会话区分成果与草稿，授权后才做跨会话脱敏 Review
 
@@ -85,6 +85,8 @@ python app.py --report
 
 展开会话即可对照首条需求、最近回复、脱敏次数和文件明细。**阅读授权不等于清理授权。** Web 端需二次确认，且仅回收所选会话的中间产物。
 
+**评审引擎。** 默认「规则初筛」完全离线。点「扫描可用 AI」可查看本地模型、已配置的 API 和已安装的 CLI；扫描不发送会话。选择 AI 后，须另外勾选同意发送脱敏摘要。Web 输入的密钥仅用于本次请求，不保存。AI 失败时保留规则评分。
+
 ## Agent 与 MCP
 
 加载 [skills/ai-cache-cleaner/SKILL.md](skills/ai-cache-cleaner/SKILL.md)，或在 MCP 客户端添加以下配置。工作目录不在仓库根目录时，把 `app.py` 换成绝对路径；Windows 可将 `python3` 换成 `python`。
@@ -111,6 +113,17 @@ python3 app.py --artifacts ./ai-outputs --age 7 --format agent-md
 python3 app.py --sessions --review --read-transcripts --session-key KEY --format agent-md
 ```
 
+可选 AI 语义评审：先查可用引擎，再对已获读取授权的会话核对发送目标。以下以已安装模型的 Ollama 为例。第二条命令未授权发送，返回 `ai_consent_required`（退出码 3）；展示 `ai_target`、会话清单和 `ai_consent_prompt`，仅在另获明确同意后对同一目标和范围追加 `--ai-consent-send`。
+
+```sh
+python3 app.py --ai-backends --format agent-md
+python3 app.py --sessions --review --session-key KEY --read-transcripts --ai-provider ollama --format agent
+```
+
+- `--ai-provider none` 为默认值；`auto` 优先选有模型的 Ollama / LM Studio，再选已配置的 API、已安装的 AI CLI。指定本地服务用 `ollama`、`lmstudio`；指定 CLI 用 `claude`、`codex`、`gemini`、`kimi`、`dsh`。本机 CLI 也可能联网；脱敏摘要仍可能含业务信息。
+- 内置 API：`deepseek`、`openai`、`moonshot`、`gemini_api` 对应 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`MOONSHOT_API_KEY`、`GEMINI_API_KEY`。自定义 OpenAI 兼容接口用 `--ai-provider api`，通过 `PRUNE_AI_BASE_URL`、`PRUNE_AI_MODEL`、`PRUNE_AI_API_KEY` 配置。可用 `--ai-base-url`、`--ai-model` 指定地址和模型。CLI 和 MCP 不接受密钥参数。
+- 环境密钥只用于默认或已配置的同源接口（协议、主机、端口相同）。**自定义接口请配套设置 `PRUNE_AI_BASE_URL`**；若未设置，`PRUNE_AI_API_KEY` 将用于显式指定的自定义地址，务必先核对目标。
+
 ## 安全设计
 
 1. **优先回收。** 回收失败绝不静默改为永久删除；清空回收站或废纸篓后才释放空间。
@@ -122,7 +135,7 @@ python3 app.py --sessions --review --read-transcripts --session-key KEY --format
 ---
 
 <details>
-<summary><strong>完整识别清单（24 类 AI 工具 · 154 条规则）</strong></summary>
+<summary><strong>完整识别清单（28 类 AI 工具 · 193 条规则）</strong></summary>
 
 | 工具或类别 | `--tool` | 规则 | 主要识别内容 |
 | --- | --- | ---: | --- |
@@ -132,7 +145,11 @@ python3 app.py --sessions --review --read-transcripts --session-key KEY --format
 | ChatGPT 桌面版 | `chatgpt` | 1 | Windows 应用包内的浏览器缓存 |
 | Cursor | `cursor` | 8 | 编辑器缓存、历史、扩展和插件任务 |
 | Windsurf | `windsurf` | 8 | 同上 |
-| Trae / Trae CN | `trae` | 16 | 两套编辑器目录 |
+| Trae / Trae CN / TRAE SOLO | `trae` | 34 | 四套编辑器目录、系统缓存与 Agent 回退快照 |
+| DeepSeek Harness (DSH) | `dsh` | 6 | 运行缓存、日志、崩溃、旧运行环境、会话附件与会话记录 |
+| Kimi | `kimi` | 5 | 桌面版/Kimi Code/WebBridge 缓存、更新缓存、日志、崩溃与会话 |
+| WorkBuddy | `workbuddy` | 5 | WorkBuddy/CodeBuddy 缓存、日志、崩溃、临时与会话（不碰 `~/WorkBuddy`） |
+| 豆包 Work | `doubao_work` | 5 | 豆包 Work 与桌面版缓存、日志、崩溃、临时与会话 |
 | Kiro | `kiro` | 8 | 编辑器缓存、历史、扩展和插件任务 |
 | Qoder | `qoder` | 8 | 同上 |
 | Antigravity | `antigravity` | 14 | 编辑器、会话草稿、修订、临时媒体、操作录像 |
@@ -160,8 +177,15 @@ python3 app.py --sessions --review --read-transcripts --session-key KEY --format
 | Antigravity | `ag_brain_sys` 7、`ag_brain_scratch` 14、`ag_artifact_revs` 7 | 仅会话内日志、草稿、证据和数字修订；保留主文档，不碰顶层 scratch 项目 |
 | Codex | `cx_intermediate` 14、`cx_artifacts` 30、`cx_plans` 30 | 建议、迁移、听写、可视化、附件和计划，重要内容先另存 |
 | Claude Code | `cc_downloads` 14、`cc_plans` 30 | 下载残留与计划草稿 |
+| DeepSeek Harness | `dsh_attachments` 30 | 会话附件，先确认无需留存 |
 
-**会话关联** · Antigravity 识别 `brain/<ID>`；Claude Code 按项目和会话 ID 关联历史与待办；Codex 只关联能唯一匹配的差异与 Shell 快照。编辑器内的 Cline、Roo Code、Kilo Code 按扩展和任务 ID 关联检查点。
+**会话关联**
+
+- Antigravity 识别 `brain/<ID>`；Claude Code 按项目和会话 ID 关联历史与待办；Codex 只关联能唯一匹配的差异与 Shell 快照。
+- DSH 识别 `~/.dsh/sessions` 下的会话，支持 `.jsonl.zstd` 压缩记录。
+- Kimi 识别 `~/.kimi-code/sessions` 和 `~/.kimi/sessions` 下的会话，支持会话目录和 `agents/<代理>` 下的 `wire.jsonl`。
+- WorkBuddy / CodeBuddy 和豆包 Work 支持平铺的会话文件，也支持按会话 ID 或「项目 / 会话 ID」组织的目录。
+- TRAE SOLO / TRAE SOLO CN 等编辑器内的 Cline、Roo Code、Kilo Code 按扩展和任务 ID 关联检查点。
 
 </details>
 
@@ -202,7 +226,7 @@ python3 app.py --sessions --session-key KEY --save-plan --format agent
 </details>
 
 <details>
-<summary><strong>跨平台适配、MCP 10 工具清单与测试打包</strong></summary>
+<summary><strong>跨平台适配、MCP 11 工具清单与测试打包</strong></summary>
 
 | 平台 | 识别位置 | 默认去向 | 进程 / 打开位置 |
 | --- | --- | --- | --- |
@@ -216,12 +240,12 @@ python3 app.py --sessions --session-key KEY --save-plan --format agent
 | --- | --- |
 | 缓存 | `scan_ai_caches` · `inspect_cache_rule` · `plan_cache_clean` |
 | 目录 | `scan_stale_artifacts` · `plan_artifact_clean` |
-| 会话 | `list_all_sessions` · `review_session_transcripts` · `plan_session_clean` |
+| 会话 | `list_all_sessions` · `detect_ai_reviewers` · `review_session_transcripts` · `plan_session_clean` |
 | 复查与执行 | `check_running_ai_tools` · `apply_cache_clean` |
 
-目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
+目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。可选 `ai_provider`、`ai_model`、`ai_base_url`，仅在另获发送授权后传 `consent_send_to_ai: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
 
-**本地 HTTP** · 只监听 `127.0.0.1`。目录审计 `/api/artifacts/{scan,clean}` 与会话审计 `/api/sessions/{list,review,clean}` 均使用 POST，校验 Host、X-Token 并共享忙锁。Web Review 缺少显式布尔授权返回 403。导出文件为 `prune-report.md`、`prune-report.json`；复制 ASCII 报告保留当前筛选与勾选，不包含本机路径。
+**本地 HTTP** · 只监听 `127.0.0.1`。目录审计 `/api/artifacts/{scan,clean}` 与会话审计 `/api/sessions/{list,review,clean}` 均使用 POST，校验 Host、X-Token 并共享忙锁。`GET /api/sessions/ai-backends` 同样校验 Host、X-Token。Web Review 缺少读取或所需的 AI 发送授权返回 403。导出文件为 `prune-report.md`、`prune-report.json`；复制 ASCII 报告保留当前筛选与勾选，不包含本机路径。
 
 **开发验证** · Python 测试使用临时目录与回环 HTTP，不需要真实用户数据。
 

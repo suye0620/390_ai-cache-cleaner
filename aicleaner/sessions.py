@@ -10,17 +10,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from . import artifacts, engine, fsutil, paths
+from . import ai_review, artifacts, engine, fsutil, paths
 from .fsutil import format_size as fmt
-from .rules import RULE_MAP, TOOL_MAP
+from .rules import RULE_MAP, TOOL_MAP, TOOL_PROTECTED_NAMES
 from .scanner import disk_info
 from .transcripts import read_digest, redact_text
 
-_EDITORS = ("vscode", "cursor", "windsurf", "trae", "traecn", "kiro", "qoder", "antigravity")
+_EDITORS = ("vscode", "cursor", "windsurf", "trae", "traecn", "traesolo", "traesolocn",
+            "kiro", "qoder", "antigravity")
 _PLUGINS = {"saoudrizwan.claude-dev": ("cline", "Cline"),
             "rooveterinaryinc.roo-cline": ("roo", "Roo Code"),
             "kilocode.kilo-code": ("kilo", "Kilo Code")}
-SESSION_TOOLS = ("claude_code", "codex", *(k for k in _EDITORS if k != "traecn"), "cline", "roo", "kilo")
+_GENERIC_TOOLS = ("workbuddy", "doubao_work")
+_FILE_TOOLS = ("dsh", "kimi", *_GENERIC_TOOLS)
+SESSION_TOOLS = ("claude_code", "codex", *(k for k in _EDITORS if k in TOOL_MAP),
+                 "cline", "roo", "kilo", *_FILE_TOOLS)
+_JSONL = (".jsonl", ".jsonl.zst", ".jsonl.zstd")
+_INTERMEDIATE_DIRS = {"tmp", "scratch", "logs"}
+_GENERIC_DIRS = _INTERMEDIATE_DIRS | {"checkpoints"}
 _BRAIN_DIRS = {"scratch", ".system_generated", ".tempmediaStorage", "browser_sandbox", "browser_evidence"}
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
 _IMPORTANCE = {"low": "低（可优先清理）", "medium": "中（建议核对）", "high": "高（建议保留）"}
@@ -55,9 +62,18 @@ def _names(folder):
         return sorted(e.name for e in it)
 
 
-def _protected(name):
+def _protected(name, tool=None):
     base, marker, _ = name.lower().partition(".resolved.")
-    return base == "memory" or artifacts._protected(name) or bool(marker and artifacts._protected(base))
+    return (base == "memory" or base in TOOL_PROTECTED_NAMES.get(tool, ())
+            or artifacts._protected(name) or bool(marker and artifacts._protected(base)))
+
+
+def _chat_file(tool, name):
+    name = name.lower()
+    if name.endswith(_JSONL):
+        return True
+    return tool in _GENERIC_TOOLS and (name in ("messages.json", "chat.json", "history.json")
+                                       or (name.startswith("transcript") and name.endswith(".json")))
 
 
 @dataclass
@@ -151,7 +167,8 @@ class _Session:
             return []
         stamp = artifacts._stamp(st)
         self.hash.update(repr((path, stamp)).encode())
-        if _protected(name) and role != "deliverable":
+        tool = self.row["tool"]
+        if _protected(name, tool) and (role != "deliverable" or tool in _FILE_TOOLS):
             return []
         if stat.S_ISDIR(st.st_mode):
             if name.lower() == "memory" or role == "transcript":
@@ -159,6 +176,9 @@ class _Session:
             self.fallback = max(self.fallback, st.st_mtime)
             children, whole = [], role == "intermediate"
             for child in _names(path):
+                if tool in _FILE_TOOLS and _protected(child, tool):
+                    whole = False
+                    continue
                 sub = os.path.join(path, child)
                 parts = self._visit(sub, rel + "/" + child, role, os.lstat(sub), brain)
                 if len(parts) != 1 or parts[0].path != sub:
@@ -171,16 +191,22 @@ class _Session:
             return []
         if brain and role == "intermediate" and engine.is_brain_transcript(name):
             role = "transcript"
+        if tool in _FILE_TOOLS and role == "intermediate":
+            # 即使日志目录混有聊天或状态文件，默认计划也不能整目录带走。
+            if _chat_file(tool, name):
+                role = "transcript"
+            elif tool == "kimi" and name.lower() == "state.json":
+                role = "deliverable"
         self.latest = max(self.latest, st.st_mtime)
         self.sizes[role] += st.st_size
         entry = _Target(path, stamp, st.st_size)
         if role == "transcript":
             self.transcripts.append((rel, entry))
-            self.row["transcript_paths"].append(rel)
         return [entry] if role == "intermediate" else []
 
     def finish(self, current, now):
         row = self.row
+        row["transcript_paths"] = [rel for rel, _ in self.transcripts]
         own = bool(current and current == row["session_id"])
         latest = self.latest or self.fallback
         row.update(is_own_session=own, has_transcript=bool(self.transcripts),
@@ -196,9 +222,12 @@ class _Session:
         return self.targets + ([entry for _, entry in self.transcripts] if scope == "all" else [])
 
 
-def _entries(folder, tool, denied):
+def _entries(folder, tool, denied, *, session=None):
     """只枚举固定根，拒绝访问的根或子路径也是一条可展示的记录。"""
     def report(path):
+        if session is not None:
+            session.denied(path)
+            return
         key = "permission:" + tool + ":" + hashlib.sha256(os.fsencode(path)).hexdigest()[:20]
         item = _Session(tool, "", key)
         item.denied(path)
@@ -206,6 +235,8 @@ def _entries(folder, tool, denied):
 
     try:
         for name in _names(folder):
+            if tool in _FILE_TOOLS and _protected(name, tool):
+                continue
             p = os.path.join(folder, name)
             try:
                 st = os.lstat(p)
@@ -231,7 +262,6 @@ def _brain(denied):
         for name in item.children(folder):
             item.add(os.path.join(folder, name), name, "brain")
         item.transcripts.sort(key=lambda t: t[0] != ".system_generated/logs/transcript.jsonl")
-        item.row["transcript_paths"] = [rel for rel, _ in item.transcripts]
         if not item.transcripts:
             item.row["summary_paths"] = [i["name"] for i in item.row["deliverables"]
                                          if i["name"].lower().endswith(".md")]
@@ -305,6 +335,97 @@ def _codex(denied):
     return items
 
 
+def _session_members(item, entries, denied, prefix=""):
+    """只在会话根识别中间目录；Kimi 额外识别 agents/<代理>/wire.jsonl。"""
+    tool = item.row["tool"]
+    dirs = _GENERIC_DIRS if tool in _GENERIC_TOOLS else _INTERMEDIATE_DIRS
+    for name, path, directory in entries:
+        rel = prefix + name
+        if directory and tool == "kimi" and (rel == "agents" or prefix == "agents/"):
+            children = _entries(path, tool, denied, session=item)
+            _session_members(item, children, denied, rel + "/")
+        elif directory and not prefix and name.lower() in dirs:
+            item.add(path, rel, "intermediate")
+        elif not directory and (name == "wire.jsonl" if prefix else _chat_file(tool, name)):
+            item.add(path, rel, "transcript")
+        else:
+            item.add(path, rel, "deliverable")
+
+
+def _file_sessions(tool, source, root, denied):
+    """同一来源按项目和 ID 定位；同 ID 的平铺记录及其压缩副本共用一个键。"""
+    prefix = tool + ":" + (quote(source) + ":" if source else "")
+    generic = tool in _GENERIC_TOOLS
+    suffixes = _JSONL + (".json",) if generic else _JSONL
+    flat = {}
+
+    def standalone(sid):
+        if sid not in flat:
+            flat[sid] = _Session(tool, sid, prefix + quote(sid))
+        return flat[sid]
+
+    for name, path, directory in _entries(paths.expand_one(root), tool, denied):
+        if not directory:
+            suffix = next((s for s in suffixes if name.lower().endswith(s)), None)
+            if tool == "kimi" or not suffix:
+                continue
+            sid = name[:-len(suffix)]
+            if sid in ("", ".", "..") or _protected(sid, tool):
+                continue
+            standalone(sid).add(path, name, "transcript")
+            continue
+
+        # WorkBuddy 和豆包同时存在 <sid>/、<project>/<sid>/ 两种布局。
+        if generic:
+            item = flat.get(name) or _Session(tool, name, prefix + quote(name))
+            children = list(_entries(path, tool, denied, session=item))
+            markers = any(n.lower() in _GENERIC_DIRS if d else _chat_file(tool, n) for n, _, d in children)
+            if item.row["access"] != "ok" or markers or not any(d for _, _, d in children):
+                _session_members(item, children, denied)
+                flat[name] = item
+                continue
+        else:
+            children = _entries(path, tool, denied)
+        for sid, folder, is_dir in children:
+            if not is_dir:
+                continue
+            key = prefix + quote(name) + ":" + quote(sid)
+            item = _Session(tool, sid, key, project=name)
+            _session_members(item, _entries(folder, tool, denied, session=item), denied)
+            if tool == "kimi":
+                item.transcripts.sort(key=lambda t: (t[0] != "agents/main/wire.jsonl", t[0] != "wire.jsonl"))
+            elif tool == "dsh":
+                item.transcripts.sort(key=lambda t: not (t[0].startswith("session") and t[0].endswith(_JSONL)))
+            yield item
+    yield from flat.values()
+
+
+def _dsh(denied):
+    return _file_sessions("dsh", None, "~/.dsh/sessions", denied)
+
+
+def _kimi(denied):
+    for source in ("kimi-code", "kimi"):
+        yield from _file_sessions("kimi", source, f"~/.{source}/sessions", denied)
+
+
+def _generic_sessions(tool, sources, denied):
+    for source, root in sources:
+        yield from _file_sessions(tool, source, root, denied)
+
+
+def _workbuddy(denied):
+    return _generic_sessions("workbuddy", [("workbuddy", "~/.workbuddy/sessions"),
+                                          ("workbuddy-ai", "~/.workbuddy-ai/sessions"),
+                                          ("codebuddy", "~/.codebuddy/sessions")], denied)
+
+
+def _doubao_work(denied):
+    return _generic_sessions("doubao_work", [("doubaowork", "~/.doubaowork/sessions"),
+                                            ("doubao-work", "~/.doubao-work/sessions"),
+                                            ("doubao", "~/.doubao/sessions")], denied)
+
+
 def _editors(tools, denied):
     for editor in _EDITORS:
         tool = RULE_MAP[editor + "_agent_tasks"].tool
@@ -343,9 +464,14 @@ def _discover(tools=None, current_session=None):
         raise ValueError("模拟根目录不能为空")
     current = current_session or os.getenv("AICLEAN_CURRENT_SESSION")
     denied, items = {}, []
-    for tool, scan in (("antigravity", _brain), ("claude_code", _claude), ("codex", _codex)):
+    for tool, scan in (("antigravity", _brain), ("claude_code", _claude), ("codex", _codex),
+                       ("dsh", _dsh), ("kimi", _kimi), ("workbuddy", _workbuddy), ("doubao_work", _doubao_work)):
         if not tools or tool in tools:
-            items.extend(scan(denied))
+            found = scan(denied)
+            if tool in _FILE_TOOLS:
+                # 不把空目录、仅含链接或保护文件的目录误报为会话。
+                found = (s for s in found if s.sizes or s.targets or s.row["access"] != "ok")
+            items.extend(found)
     items.extend(_editors(tools, denied))
     items.extend(denied.values())
     now = time.time()
@@ -426,9 +552,16 @@ def _envelope(items, omitted, *, review=False, pending=None):
         if r["access"] != "ok":
             state = "无系统权限：" + _display(r["permission_reason"] + "；" + r["grant_hint"])
         elif "importance" in r:
-            state = r["importance_label"] + " " + "；".join(r["reasons"])
+            r["importance_label"] = _IMPORTANCE[r["importance"]]
+            ai = r.get("ai_review", {})
+            tag = f"[AI·{_display(ai['model'] or ai['provider'])}]" if r["scoring_source"] == "ai" else "[规则初筛]"
+            state = tag + " " + r["importance_label"] + " " + _display("；".join(r["reasons"]))
             digest = r["digest"]
             details.append(f"\n- {key} · {digest['turns']} 轮 · 脱敏 {digest['redacted_count']} 处 " + r["note"])
+            if ai.get("summary"):
+                details.append("  - AI 摘要：" + _display(ai["summary"]))
+            elif ai.get("status") == "error":
+                details.append("  - " + _display(ai["error"]) + "，已回退规则初筛。")
             for name, field in (("首条需求", "first_request"), ("最近需求", "last_request"), ("最近回复", "last_reply")):
                 if digest[field]:
                     details.append(f"  - {name}：{_display(digest[field])}")
@@ -476,10 +609,11 @@ def _score(row):
         reasons.append("请先核对会话用途和留存需要")
     if rec == "clean_intermediates":
         reasons.append(f"中间产物占 {ratio}%，可仅清理中间产物，保留聊天记录和最终成果")
-    row.update(importance=importance, importance_label=_IMPORTANCE[importance], recommendation=rec, reasons=reasons)
+    row.update(importance=importance, recommendation=rec, reasons=reasons, scoring_source="heuristic",
+               heuristic_importance=importance, heuristic_recommendation=rec)
 
 
-def _review(item, max_chars):
+def _review(item, max_chars, sensitive_values=()):
     row = item.row
     digest = dict(first_request="", last_request="", last_reply="", turns=0, tool_calls=0,
                   redacted_count=0, truncated=False)
@@ -494,39 +628,65 @@ def _review(item, max_chars):
             with os.fdopen(os.open(entry.path, flags), "rb") as stream:
                 if artifacts._stamp(os.fstat(stream.fileno())) != entry.stamp:
                     raise ValueError("记录已变化")
-                digest, note = read_digest(stream, os.path.basename(rel), max_chars)
+                digest, note = read_digest(stream, os.path.basename(rel), max_chars, sensitive_values=sensitive_values)
         except PermissionError:
             item.denied(entry.path)
         except (OSError, ValueError, RecursionError):
             note = "记录已变化或无法解析，仅按元数据评估，请刷新后重试"
     if row["access"] != "ok":
-        row.update(review_status="permission_required", recommendation="grant_permission",
+        row.update(review_status="permission_required", recommendation="grant_permission", scoring_source="heuristic",
+                   heuristic_importance=None, heuristic_recommendation="grant_permission",
                    reasons=[row["grant_hint"]])
         return
-    digest.update(deliverables=[redact_text(i["name"]) for i in row["deliverables"]],
-                  intermediate_names=[redact_text(i["rel_path"]) for i in row["intermediates"]])
+    digest.update(deliverables=[redact_text(i["name"], sensitive_values) for i in row["deliverables"]],
+                  intermediate_names=[redact_text(i["rel_path"], sensitive_values) for i in row["intermediates"]])
     row.update(digest=digest, note=note, review_status="metadata_only" if note and not digest["turns"] else "ok")
     _score(row)
 
 
 def review_sessions(*, session_keys=None, tools=None, min_age_days=0, limit=15, consent_read_transcripts=False,
-                    current_session=None, max_excerpt_chars=240, min_size=0):
-    from .agent import _natural
+                    current_session=None, max_excerpt_chars=240, min_size=0, ai_provider=None, ai_model=None,
+                    ai_base_url=None, ai_api_key=None, consent_send_to_ai=False):
+    from .agent import _display, _natural
 
     if type(consent_read_transcripts) is not bool:
         raise ValueError("consent_read_transcripts 必须是布尔值")
+    if type(consent_send_to_ai) is not bool:
+        raise ValueError("consent_send_to_ai 必须是布尔值")
+    if ai_provider is not None and ai_provider not in ai_review.AI_PROVIDERS:
+        raise ValueError("ai_provider 无效")
     _natural(max_excerpt_chars, "max_excerpt_chars")
     items, omitted = _select(tools, current_session, min_age_days, min_size, limit, session_keys)
     pending = []
     if not consent_read_transcripts:
         pending = [s.row for s in items if not s.row["is_own_session"] and s.row["access"] == "ok"]
+    target = None
+    if not pending and ai_provider not in (None, "none"):
+        target = ai_review.resolve_target(ai_provider, ai_model, ai_base_url, ai_api_key)
+    sensitive_values = ai_review.sensitive_values(target.api_key) if target else ()
     # 整批闸门：混合请求在确认前连当前会话也不打开。
     for item in items:
         if pending and item.row["access"] == "ok":
             item.row["review_status"] = "deferred" if item.row["is_own_session"] else "consent_required"
         else:
-            _review(item, max_excerpt_chars)
-    return _envelope(items, omitted, review=True, pending=pending)
+            _review(item, max_excerpt_chars, sensitive_values)
+    rows = [item.row for item in items if item.row["access"] == "ok"]
+    stats = ai_review.evaluate_sessions(rows, target) if target and consent_send_to_ai else None
+    result = _envelope(items, omitted, review=True, pending=pending)
+    if stats:
+        result["summary"]["ai_review"] = stats
+    elif target:
+        info = target.descriptor()
+        locality = "本地离线" if target.locality == "local" else "外部接口"
+        prompt = (f"是否授权将以下 {len(rows)} 个会话的已脱敏摘要发送给 {target.label} "
+                  f"{target.model}（{locality}：{info['base_url_or_cmd']}）进行语义重要性评估？"
+                  "绝不发送原始未脱敏聊天记录、密钥或本机绝对路径。")
+        result.update(status="ai_consent_required", ai_target=info, ai_consent_prompt=prompt)
+        hint = "明确同意后才可添加 --ai-consent-send。"
+        if ai_provider == "auto":
+            hint += f"重试请用 --ai-provider {target.provider} 并指定上述模型，以固定授权目标。"
+        result["presentation"]["markdown"] = _display(prompt) + "\n" + hint + "\n\n" + result["presentation"]["markdown"]
+    return result
 
 
 def permission_response(exc):
