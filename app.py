@@ -21,16 +21,26 @@ def _json(data):
     print(json.dumps(data, ensure_ascii=False))
 
 
-def report(tools=None, priority=None, as_json=False):
-    from aicleaner.rules import AGE_STEPS, PRIORITIES
-    from aicleaner.scanner import TOOL_NAMES, Scanner
+def _output(data, style):
+    from aicleaner import agent
 
-    res = Scanner().scan()
-    items = res["items"] = [i for i in res["items"] if (not tools or i["tool"] in tools)
-                            and (priority is None or i["priority"] == priority)]
-    if tools:
-        res["tools"] = [t for t in res["tools"] if t["key"] in tools]
-    if as_json:
+    if style in ("agent", "json"):
+        _json(data)
+    else:
+        print(agent.format_agent_markdown(data))
+
+
+def report(args, filters):
+    from aicleaner import agent
+    from aicleaner.rules import PRIORITIES
+    from aicleaner.scanner import TOOL_NAMES
+
+    if args.format in ("agent", "agent-md"):
+        return _output(agent.scan_caches(**filters, fast=args.fast, min_size=args.min_size,
+                                         limit=args.limit, verbose=args.verbose), args.format)
+    res = agent.scan_result(**filters, fast=args.fast)
+    items = res["items"] = [i for i in res["items"] if i["total"] >= args.min_size]
+    if args.format == "json":
         return _json(res)
     print(f"扫描用时 {res['elapsed']} 秒，共发现 {len(items)} 项，合计 {fmt(sum(i['total'] for i in items))}\n")
     for pri in sorted(PRIORITIES):
@@ -39,29 +49,31 @@ def report(tools=None, priority=None, as_json=False):
             continue
         print(f"== {PRIORITIES[pri]['label']}（{fmt(sum(i['total'] for i in group))}）")
         for i in group:
-            age = i["default_age"] if i["age_by"] else 0
-            clean = i["buckets"][max(k for k, s in enumerate(AGE_STEPS) if s <= age)]
+            age = i.get("selected_age_days", i["default_age"]) if i["age_by"] else 0
+            clean = agent.cleanable_size(i)
             tip = f"  可清理 {fmt(clean)}" + (f"（{age} 天前）" if age else "") if i["selectable"] else ""
             print(f"  {fmt(i['total']):>10}  {TOOL_NAMES.get(i['tool'], i['tool'])} / {i['name']}{tip}")
         print()
 
 
-def clean(args):
-    from aicleaner import engine, paths
+def clean(args, filters):
+    from aicleaner import agent, engine, paths
     from aicleaner.cleaner import Cleaner
-    from aicleaner.rules import RULES
     from aicleaner.scanner import TOOL_NAMES
 
-    priority = args.priority or 1  # 与界面默认勾选一致，不隐式清理会话或模型
-    requests = [{"id": r.id, "age": r.age if args.age is None else args.age}
-                for r in RULES if r.priority == priority and r.priority <= 3
-                and (not args.tool or r.tool in args.tool)]
+    requests = agent.select_requests(**filters, age_days=args.age, min_size=args.min_size)
+    if args.save_plan or (not args.yes and args.format in ("agent", "agent-md")):
+        preview = agent.create_plan(requests, args.mode) if args.save_plan else agent.preview_clean(requests, args.mode)
+        if args.format in ("agent", "agent-md"):
+            preview = agent.plan_view(preview, args.limit, args.verbose)
+        return _output(preview, args.format)
     if not args.yes:
-        preview = engine.preview_many(requests, limit=10 if args.json else 3)
+        preview = engine.preview_many(requests, limit=10 if args.format == "json" else 3)
         preview["items"] = [i for i in preview["items"] if i["count"] or i["blocked"]]
-        if args.json:
+        if args.format == "json":
             return _json(dict(preview, dry_run=True, mode=args.mode))
-        print(f"只读预览（dry-run，优先级 {priority}，{args.mode}），未删除任何内容。")
+        scope = "指定规则" if args.rule else "优先级 " + "、".join(map(str, args.priority or [1]))
+        print(f"只读预览（dry-run，{scope}，{args.mode}），未删除任何内容。")
         for item in preview["items"]:
             print(f"{TOOL_NAMES[item['tool']]} / {item['name']} [{item['id']}]："
                   f"{item['count']} 项，{fmt(item['size'])}，拦截 {item['blocked']} 项")
@@ -75,7 +87,9 @@ def clean(args):
     items = cleaner.run(requests, args.mode)
     result = cleaner.status()["report"]
     blocked = sum(i["blocked"] for i in items)
-    if args.json:
+    if args.format in ("agent", "agent-md"):
+        _output(agent.receipt(result), args.format)
+    elif args.format == "json":
         _json(dict(result, dry_run=False, blocked=blocked))
     else:
         for item in items:
@@ -90,56 +104,123 @@ def clean(args):
     return 1 if result["failed"] or blocked else 0
 
 
-def main():
-    from aicleaner import APP_NAME, __version__
-    from aicleaner.rules import TOOL_MAP
+def _parse(ap):
+    from aicleaner import agent
 
-    ap = argparse.ArgumentParser(description=APP_NAME, allow_abbrev=False)
-    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--browser", action="store_true", help="用浏览器打开界面")
-    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--serve", action="store_true", help="只启动本地服务，不打开窗口")
+    ap.add_argument("--port", type=int)
+    ap.add_argument("--fake-root", help="测试用：把用户目录指向这个文件夹")
     action = ap.add_mutually_exclusive_group()
     action.add_argument("--report", action="store_true", help="只输出扫描报告")
     action.add_argument("--clean", action="store_true", help="默认只预览优先级 1 的安全清理项")
+    action.add_argument("--describe", action="store_true", help="输出 Agent 接口清单")
+    action.add_argument("--inspect", metavar="RULE_ID", help="检视单条规则及精确预览")
+    action.add_argument("--apply", metavar="PLAN_ID", help="执行已确认计划")
+    action.add_argument("--mcp", action="store_true", help="启动 MCP stdio 服务")
     ap.add_argument("--json", action="store_true", help="输出 JSON，单独使用时输出扫描报告")
-    ap.add_argument("--tool", action="append", choices=TOOL_MAP, metavar="KEY", help="按工具筛选，可重复")
-    ap.add_argument("--priority", type=int, choices=range(1, 6), help="只选择指定级别（4、5 不可清理）")
+    ap.add_argument("--format", choices=("text", "json", "agent", "agent-md"), help="输出格式")
+    ap.add_argument("--tool", action="append", metavar="KEY", help="按工具筛选，可重复")
+    ap.add_argument("--priority", action="append", type=int, help="指定级别 1–5，可重复")
+    ap.add_argument("--rule", action="append", metavar="ID[:DAYS]", help="指定规则和可选天数，可重复")
+    ap.add_argument("--exclude-rule", action="append", metavar="ID", help="排除规则，可重复")
+    ap.add_argument("--exclude-tool", action="append", metavar="KEY", help="排除工具，可重复")
+    ap.add_argument("--min-size", help="按总占用筛选，如 500KB、10MB、1GB 或字节数")
+    ap.add_argument("--limit", type=int, help="Agent 扫描展示上限，默认 20，0 不限")
+    ap.add_argument("--fast", action="store_true", help="跳过未识别目录")
+    ap.add_argument("--verbose", action="store_true", help="Agent 扫描展示更多样本和路径")
     confirm = ap.add_mutually_exclusive_group()
     confirm.add_argument("--dry-run", action="store_true", help="只预览，不清理")
     confirm.add_argument("--yes", action="store_true", help="确认执行 --clean")
+    ap.add_argument("--save-plan", action="store_true", help="只读预览并保存一次性计划")
+    ap.add_argument("--confirm", metavar="TOKEN", help="确认执行 --apply 指定的计划")
+    ap.add_argument("--allow-running", action="store_true", help="用户单独授权后允许软件运行时执行计划")
     ap.add_argument("--mode", choices=("recycle", "delete"), help="回收或永久删除，默认回收")
     ap.add_argument("--age", type=int, metavar="DAYS", help="覆盖支持按时间清理的规则天数")
-    ap.add_argument("--serve", action="store_true", help="只启动本地服务，不打开窗口")
-    ap.add_argument("--fake-root", help="测试用：把用户目录指向这个文件夹")
-    args = ap.parse_args()
-    if not 0 <= args.port <= 65535:
+    a = ap.parse_args()
+    if a.port is not None and not 0 <= a.port <= 65535:
         ap.error("--port 必须在 0 到 65535 之间")
-    if args.age is not None and args.age < 0:
-        ap.error("--age 必须是非负整数")
-    if args.clean and args.priority in (4, 5):
-        ap.error("优先级 4 和 5 属于建议保留/未识别项，不支持清理")
-    if not args.clean and (args.yes or args.dry_run or args.mode or args.age is not None):
-        ap.error("--yes、--dry-run、--mode 和 --age 需配合 --clean 使用")
-    if args.clean and (args.browser or args.serve):
-        ap.error("--clean 不能与 --browser 或 --serve 一起使用")
-    if args.fake_root is not None:
-        if not args.fake_root.strip():
+    if a.fake_root is not None:
+        if not a.fake_root.strip():
             ap.error("--fake-root 不能为空")
-        os.environ["AICLEAN_FAKE_ROOT"] = os.path.abspath(args.fake_root)
-    if args.report or args.json or args.clean:
+        os.environ["AICLEAN_FAKE_ROOT"] = os.path.abspath(a.fake_root)
+    if a.age is not None and not (a.clean or a.inspect is not None):
+        ap.error("--age 需配合 --clean 或 --inspect 使用")
+    if not a.clean and (a.yes or a.dry_run or a.save_plan or a.mode):
+        ap.error("--yes、--dry-run、--save-plan 和 --mode 需配合 --clean 使用")
+    if a.yes and a.save_plan:
+        ap.error("--save-plan 只能预览，不能与 --yes 一起使用")
+    if (a.apply is None) != (a.confirm is None) or (a.allow_running and a.apply is None):
+        ap.error("--apply 和 --confirm 必须同时提供，--allow-running 仅用于 --apply")
+    if (a.mcp and (a.json or a.format)) or (a.describe and a.format not in (None, "json")):
+        ap.error("--mcp 和 --describe 使用固定输出协议，不能指定其他格式")
+    explicit = a.json or a.format
+    if a.json and a.format not in ("agent", "agent-md"):
+        a.format = "json"
+    a.format = a.format or "text"
+    special = a.mcp or a.describe or a.apply is not None or a.inspect is not None
+    a.report = a.report or bool(explicit and not special and not a.clean)
+    if (a.browser or a.serve or a.port is not None) and (special or a.report or a.clean):
+        ap.error("界面或端口选项不能与扫描、清理或协议命令一起使用")
+    filters = dict(tools=a.tool, priorities=a.priority, rules=a.rule, exclude_tools=a.exclude_tool,
+                   exclude_rules=a.exclude_rule)
+    if not (a.clean or a.report) and (any(filters.values()) or a.fast or a.min_size is not None):
+        ap.error("筛选参数需配合 --report、--format、--json 或 --clean 使用")
+    if a.limit is not None or a.verbose:
+        if a.format not in ("agent", "agent-md") or not (a.report or (a.clean and not a.yes)):
+            ap.error("--limit、--verbose 仅用于 Agent 扫描或预览视图，不限制实际执行范围")
+        if a.limit is not None and a.limit < 0:
+            ap.error("--limit 必须是非负整数")
+    a.limit = 20 if a.limit is None else a.limit
+    a.min_size = agent.parse_size(a.min_size if a.min_size is not None else 0)
+    a.mode = a.mode or "recycle"
+    return a, filters
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error("参数错误：" + message.replace("not allowed with argument", "不能同时使用")
+                      .replace("expected one argument", "缺少参数值")
+                      .replace("invalid choice", "无效选项").replace("invalid int value", "需要整数"))
+
+
+def main():
+    from aicleaner import APP_NAME, __version__, agent
+
+    ap = _Parser(description=APP_NAME, allow_abbrev=False)
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    options = {value.partition("=")[0] for value in sys.argv[1:]}
+    if options & {"--help", "-h", "--version"} and options & {"--mcp", "--describe", "--json", "--format"}:
+        ap.error("帮助或版本信息不能与结构化输出一起使用")
+    try:
+        args, filters = _parse(ap)
+        if args.mcp:
+            from aicleaner.mcp_server import serve
+            return serve()
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        if args.describe:
+            return _json(agent.schema_manifest())
+        if args.inspect is not None:
+            return _output(agent.inspect_rule(args.inspect, args.age), args.format)
+        if args.apply is not None:
+            result = agent.apply_plan(args.apply, args.confirm, allow_running=args.allow_running)
+            _output(result, args.format)
+            return {"ok": 0, "partial": 1}.get(result["status"], 3)
         if args.clean:
-            args.mode = args.mode or "recycle"
-            return clean(args)
-        return report(args.tool, args.priority, args.json)
-    if args.tool or args.priority:
-        ap.error("--tool 和 --priority 需配合 --report、--json 或 --clean 使用")
+            return clean(args, filters)
+        if args.report:
+            return report(args, filters)
+    except ValueError as exc:
+        ap.error(str(exc))
+    except OSError as exc:
+        print(f"系统操作失败：{exc}", file=sys.stderr)
+        return 3
 
     from aicleaner.server import serve
 
     try:
-        _, httpd, url = serve(args.port)
+        _, httpd, url = serve(args.port or 0)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048:
             ap.error(f"端口 {args.port} 已被占用，请更换 --port 或使用 --port 0 自动选择空闲端口")
