@@ -71,19 +71,55 @@ AICLEAN_FAKE_PLATFORM=macos python3 app.py --fake-root demo_home --report
 
 ## 命令行
 
-`--report` 只打印扫描报告，`--json` 单独使用时输出 JSON 报告。`--tool` 使用工具标识，可重复指定；`--priority` 只匹配指定级别。下面的例子使用默认 Windows 演示布局，去掉 `--fake-root demo_home` 才会操作当前用户目录。
+`--report` 只打印扫描报告，`--json` 单独使用时输出原有 JSON 报告。`--tool`、`--priority`、`--rule` 都可重复指定，同一条件内任选其一，不同条件取交集；可用 `--exclude-tool`、`--exclude-rule` 排除例外。下面的例子使用默认 Windows 演示布局，去掉 `--fake-root demo_home` 才会操作当前用户目录。
 
 ```sh
 python3 tools/make_demo.py
 python3 app.py --fake-root demo_home --json --tool codex --tool cursor --priority 1
 python3 app.py --fake-root demo_home --clean --dry-run --json
 python3 app.py --fake-root demo_home --clean --tool codex --priority 1 --age 30
+# 仅在核对上一步预览并明确确认后执行：
 python3 app.py --fake-root demo_home --clean --tool codex --priority 1 --age 30 --yes --mode recycle
 ```
 
-- `--clean` 默认为只读预览（`--dry-run`），只选 1 级，沿用各规则的默认天数。`--age DAYS` 仅覆盖支持时间筛选的规则，`0` 表示不限时间。4、5 级不能清理。
-- 只有 `--yes` 才会实际执行。默认 `--mode recycle`，`--mode delete` 会永久删除，无法撤销。自动化任务应先核对预览，保持两次调用的筛选条件一致。
-- 执行成功返回 `0`，有失败或被拦截的项目返回 `1`，参数错误返回 `2`。预览和执行均可配合 `--json` 使用。
+- `--clean` 默认只预览；未指定规则或级别时只选 1 级。显式 `--rule` 可选择 1–3 级，4、5 级不能清理。支持时间筛选时，`--rule ID:天数` 优先于 `--age DAYS`，其次用规则默认值；`0` 表示不限时间。
+- `--clean --yes` 直接执行，`--apply` 执行已确认的计划。默认 `--mode recycle`；`--mode delete` 会永久删除，无法撤销。
+- 退出码：`0` 成功，`1` 部分失败或有拦截，`2` 参数错误，`3` 计划无效、过期或目标软件仍在运行。
+
+## 给 AI Agent 调用（CLI / Skill / MCP）
+
+在仓库根目录运行 `python3 app.py --describe` 可查看协议、工具标识和优先级。也可加载 [通用 Skill](skills/ai-cache-cleaner/SKILL.md)。
+
+**1. 扫描与检视。** 例如只看 Codex，再核对 30 天前的日志：
+
+```sh
+python3 app.py --format agent --tool codex --fast --min-size 10MB --limit 10
+python3 app.py --inspect cx_logs --age 30 --format agent
+```
+
+`--format agent` 输出 JSON，`--format agent-md` 直接展示 Markdown。`--fast` 跳过未识别目录；`--min-size` 按项目总占用筛选，支持字节数、KB、MB、GB。`--limit` 默认展示 20 项，填 0 不限，`--verbose` 展开更多样本和路径。Agent 清理预览中的 `--limit` 仅裁剪样本列表，确认摘要仍列出所有命中规则。展示条数不限制清理范围，请显式选规则。
+
+**2. 生成计划，等用户确认。** 下面的命令不删除缓存。向用户展示规则、天数、回收方式、样本、预计体积与警告；提示先退出运行中的目标软件。
+
+```sh
+python3 app.py --clean --rule cx_logs:30 --save-plan --format agent
+```
+
+**3. 仅在明确确认后执行。** 用计划返回的 `plan_id` 和 `confirm_token` 替换占位符，或使用返回的 `apply_command`。
+
+```sh
+python3 app.py --apply <plan_id> --confirm <confirm_token> --format agent
+```
+
+计划默认有效 30 分钟，仅可执行一次。运行中阻断时可退出软件后重试；更改范围或模式、计划失效，或复查时各规则的目标数量、体积、拦截数发生变化，都要重新生成并确认。执行前会按规则重新计算路径，预览不锁定文件。移入回收站 / 废纸篓的体积（`trashed_bytes`）要清空后才释放，与永久删除（`freed_bytes`）分开报告。
+
+**MCP Stdio**：在客户端的服务器配置中添加以下条目。若工作目录不在仓库根目录，请将 `app.py` 换成绝对路径。
+
+```json
+{"command": "python3", "args": ["app.py", "--mcp"]}
+```
+
+先用 `scan_ai_caches`、`inspect_cache_rule`，再用 `plan_cache_clean` 预览；用 `check_running_ai_tools` 复查进程。收到用户明确确认后才调用 `apply_cache_clean`。
 
 ## 能识别的工具
 
