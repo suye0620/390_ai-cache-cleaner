@@ -2,13 +2,15 @@
 import io
 import json
 import os
+import stat
 import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from fixtures_cleaner import DAY, FakeHome, write
 from test_agent_and_mcp import AgentHome, call, rpc
@@ -357,6 +359,34 @@ class TestReview(FakeHome):
                 sessions.review_sessions(consent_read_transcripts="true")
         own_review = sessions.review_sessions(session_keys=[KEY], current_session="a")
         self.assertEqual(own_review["sessions"][0]["digest"]["first_request"], "当前正文")
+
+    def test_review_checks_open_transcript_by_platform(self):
+        st = put(self.h(CHAT), {"role": "user", "text": "首问"}, {"role": "assistant", "text": "答复"}).lstat()
+        fields = {k: getattr(st, k) for k in ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")}
+
+        def review(platform, **changes):
+            # 只替换 sessions 的 os，避免改变 pathlib 在宿主平台上的行为。
+            local_os = SimpleNamespace(**vars(os))
+            local_os.name = platform
+            local_os.fstat = Mock(return_value=SimpleNamespace(**(fields | changes)))
+            with patch.object(sessions, "os", local_os):
+                row, = sessions.review_sessions(consent_read_transcripts=True)["sessions"]
+            local_os.fstat.assert_called_once()
+            return row
+
+        row = review("nt", st_ctime_ns=st.st_ctime_ns + 100)
+        self.assertEqual(row["review_status"], "ok")
+        d = row["digest"]
+        self.assertEqual((d["turns"], d["first_request"], d["last_reply"]), (1, "首问", "答复"))
+        self.assertEqual(review("nt", st_mode=st.st_mode ^ stat.S_IXUSR)["review_status"], "ok")
+
+        for platform, field, value in (("nt", "st_dev", st.st_dev + 1), ("nt", "st_ino", st.st_ino + 1),
+                                       ("nt", "st_size", st.st_size + 1), ("nt", "st_mtime_ns", st.st_mtime_ns + 100),
+                                       ("nt", "st_mode", stat.S_IFDIR), ("posix", "st_ctime_ns", st.st_ctime_ns + 100)):
+            with self.subTest(platform=platform, field=field), patch.object(sessions, "read_digest") as parse:
+                row = review(platform, **{field: value})
+                parse.assert_not_called()
+                self.assertEqual(row["review_status"], "metadata_only")
 
     def test_permission_denied_only_at_read(self):
         write(self.h(CHAT))

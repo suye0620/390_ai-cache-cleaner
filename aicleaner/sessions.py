@@ -626,7 +626,15 @@ def _review(item, max_chars, sensitive_values=()):
             flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
                      | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(os.open(entry.path, flags), "rb") as stream:
-                if artifacts._stamp(os.fstat(stream.fileno())) != entry.stamp:
+                if os.name == "nt":
+                    # Windows 的 fstat 和 lstat 对 ctime 和执行权限位的处理可能不同。
+                    fst = os.fstat(stream.fileno())
+                    dev, ino, _, size, mtime_ns, _ = entry.stamp
+                    changed = (not stat.S_ISREG(fst.st_mode)
+                               or (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns) != (dev, ino, size, mtime_ns))
+                else:
+                    changed = artifacts._stamp(os.fstat(stream.fileno())) != entry.stamp
+                if changed:
                     raise ValueError("记录已变化")
                 digest, note = read_digest(stream, os.path.basename(rel), max_chars, sensitive_values=sensitive_values)
         except PermissionError:
