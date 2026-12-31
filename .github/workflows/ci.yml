@@ -27,6 +27,7 @@ jobs:
           node-version: '24'
       - run: python -W default -m unittest discover -s tests -v
       - run: node --check web/app.js
+      - run: node --check extensions/prune-statusbar/extension.js
       - name: Check CLI manifest size
         shell: python {0}
         run: |

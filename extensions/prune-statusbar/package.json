@@ -1,0 +1,41 @@
+{
+  "name": "prune-statusbar",
+  "displayName": "Prune — AI Cache Status Bar",
+  "description": "See AI tool disk usage and safe cleanup estimates. Click to open the local Prune visual inspector.",
+  "version": "2.1.0",
+  "publisher": "yoyo-wu98",
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["ui"],
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "prune.openUi", "title": "Prune: Open Visual UI" },
+      { "command": "prune.refresh", "title": "Prune: Refresh AI Disk Usage" }
+    ],
+    "configuration": {
+      "title": "Prune",
+      "properties": {
+        "prune.command": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Local Prune executable (default: prune on PATH) or Python interpreter followed by the path to app.py. No shell."
+        },
+        "prune.refreshSeconds": {
+          "type": "number",
+          "default": 180,
+          "minimum": 30,
+          "description": "Polling interval and status cache lifetime, in seconds."
+        },
+        "prune.lang": {
+          "type": "string",
+          "enum": ["zh", "en"],
+          "default": "zh",
+          "description": "Language of the status bar and hover summary."
+        }
+      }
+    }
+  }
+}

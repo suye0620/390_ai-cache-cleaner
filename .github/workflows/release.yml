@@ -95,14 +95,16 @@ jobs:
             test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Build sdist, wheel from sdist, and plugin bundle
+      - name: Build sdist, wheel from sdist, plugin bundle and status bar VSIX
         run: |
           python -m pip install build
           python -m build
           python packaging/build.py --target plugins
-      - name: Verify the installed wheel and plugin archive
+          python packaging/build.py --target vsix
+      - name: Verify the installed wheel and plugin archives
         run: |
           python -m zipfile -t dist/prune-plugins-*.zip
+          python -m zipfile -t dist/prune-statusbar-*.vsix
           python -m venv "$RUNNER_TEMP/venv"
           source "$RUNNER_TEMP/venv/bin/activate"
           cd "$RUNNER_TEMP"
@@ -125,6 +127,7 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
             dist/prune-plugins-*.zip
+            dist/prune-statusbar-*.vsix
           if-no-files-found: error
           compression-level: 0
 

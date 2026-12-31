@@ -48,6 +48,10 @@ header b::before {content:"▙ "; color:var(--accent)}
 #status[aria-busy=true] {color:var(--accent)}
 #status[data-error=true] {color:var(--danger)}
 #refresh {margin-left:auto}
+#scopes {display:flex; flex-wrap:wrap; gap:5px; margin-top:10px}
+#scopes div {flex:1 1 124px; padding:7px 9px; background:var(--sheet); border-left:2px solid var(--accent)}
+#scopes small {display:block; color:var(--dim); font-size:11px}
+#scopes b {font:600 14px var(--code); overflow-wrap:anywhere}
 header button, nav button, footer button, #close {border:var(--hair); padding:4px 8px; background:var(--sheet)}
 button:enabled:hover, button[aria-pressed=true] {color:var(--accent); border-color:currentColor}
 button:focus-visible {outline-offset:-2px}
@@ -103,6 +107,7 @@ footer small {display:block; font-size:11px}
     <b>PRUNE</b><span role="status" id="status">Connecting…</span>
     <button id="refresh" title="重新扫描">↻ Refresh scan</button>
   </header>
+  <section id="scopes" aria-label="实时空间占用" aria-live="polite"></section>
   <section id="stats" aria-label="总占用及各优先级可清理量">
     <div>Total<b>—</b></div>
     <div style="--tone:var(--p1)">P1 Safe<b>—</b></div>
@@ -387,12 +392,25 @@ function entry(name, meta) {
   row.append(el('strong', name), el('div', meta, 'note'));
   $('list').append(row);
 }
+function showScopes(data) {
+  const strip = $('scopes');
+  strip.replaceChildren();
+  for (const [label, scope] of [['Current Session', data.session], ['Current Harness', data.harness],
+                                ['All AI Tools', data.all]]) {
+    if (!scope) continue;
+    const tile = el('div', '');
+    tile.append(el('small', label), el('b', [scope.name, scope.total_human].filter(Boolean).join(' · ')));
+    if (scope.safe_human) tile.append(el('small', 'P1 Safe ↓ ' + scope.safe_human));
+    strip.append(tile);
+  }
+}
 function render(data) {
   const s = data.summary;
   status('只读 · Read only');
   switch (data.action) {
     case 'scan':
       scan = data;
+      showScopes(data);
       selected.clear();
       selectionChanged();
       showMap(view === 'ascii' ? view : 'block');

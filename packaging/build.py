@@ -1,5 +1,6 @@
 """Build Prune release assets. Native targets must run on their own OS."""
 import argparse
+import json
 import os
 import platform
 import shutil
@@ -9,6 +10,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -110,15 +112,58 @@ def build_plugins(dist):
                     archive.write(path, relative)
 
 
+def build_vsix(dist):
+    """Build the local UI extension from an explicit allowlist, without npm/vsce."""
+    root = ROOT / "extensions/prune-statusbar"
+    files = ("package.json", "extension.js", "README.md")
+    pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    if pkg["version"] != __version__:
+        raise ValueError("The status bar extension and Prune versions must match")
+
+    manifest = ET.Element("PackageManifest", Version="2.0.0",
+                          xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011")
+    meta = ET.SubElement(manifest, "Metadata")
+    ET.SubElement(meta, "Identity", Language="en-US", Id=pkg["name"],
+                  Version=pkg["version"], Publisher=pkg["publisher"])
+    ET.SubElement(meta, "DisplayName").text = pkg["displayName"]
+    ET.SubElement(meta, "Description", {"xml:space": "preserve"}).text = pkg["description"]
+    ET.SubElement(meta, "Categories").text = ",".join(pkg["categories"])
+    props = ET.SubElement(meta, "Properties")
+    ET.SubElement(props, "Property", Id="Microsoft.VisualStudio.Code.Engine", Value=pkg["engines"]["vscode"])
+    ET.SubElement(props, "Property", Id="Microsoft.VisualStudio.Code.ExtensionKind",
+                  Value=",".join(pkg["extensionKind"]))
+    ET.SubElement(ET.SubElement(manifest, "Installation"), "InstallationTarget", Id="Microsoft.VisualStudio.Code")
+    ET.SubElement(manifest, "Dependencies")
+    assets = ET.SubElement(manifest, "Assets")
+    ET.SubElement(assets, "Asset", Type="Microsoft.VisualStudio.Code.Manifest",
+                  Path="extension/package.json", Addressable="true")
+    ET.SubElement(assets, "Asset", Type="Microsoft.VisualStudio.Services.Content.Details",
+                  Path="extension/README.md", Addressable="true")
+
+    types = ET.Element("Types", xmlns="http://schemas.openxmlformats.org/package/2006/content-types")
+    for suffix, mime in (("vsixmanifest", "text/xml"), ("json", "application/json"),
+                         ("js", "application/javascript"), ("md", "text/markdown")):
+        ET.SubElement(types, "Default", Extension=suffix, ContentType=mime)
+
+    entries = {"[Content_Types].xml": ET.tostring(types, encoding="utf-8", xml_declaration=True),
+               "extension.vsixmanifest": ET.tostring(manifest, encoding="utf-8", xml_declaration=True)}
+    for name in files:
+        entries[f"extension/{name}"] = (root / name).read_bytes()
+    with zipfile.ZipFile(dist / f"prune-statusbar-{__version__}.vsix", "w") as archive:
+        for name, data in entries.items():
+            # Use a fixed timestamp so rebuilding the same checkout reproduces the package.
+            archive.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=("auto", "macos", "windows", "linux", "wheel", "plugins"),
+    parser.add_argument("--target", choices=("auto", "macos", "windows", "linux", "wheel", "plugins", "vsix"),
                         default="auto")
     parser.add_argument("--dist-dir", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
     host = {"darwin": "macos", "win32": "windows", "linux": "linux"}.get(sys.platform)
     target = host if args.target == "auto" else args.target
-    if not target or target not in (host, "wheel", "plugins"):
+    if not target or target not in (host, "wheel", "plugins", "vsix"):
         parser.error("Build native apps on the target operating system.")
     dist = args.dist_dir.resolve()
     dist.mkdir(parents=True, exist_ok=True)
@@ -127,6 +172,8 @@ def main():
             "--wheel-dir", dist, ".")
     elif target == "plugins":
         build_plugins(dist)
+    elif target == "vsix":
+        build_vsix(dist)
     else:
         with tempfile.TemporaryDirectory(prefix="prune-build-") as temp:
             build_native(target, dist, Path(temp))

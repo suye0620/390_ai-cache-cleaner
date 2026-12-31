@@ -11,6 +11,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#preview">界面预览</a> ·
   <a href="#核心能力">核心能力</a> ·
+  <a href="#实时状态栏">实时状态栏</a> ·
   <a href="#产物与会话-review">产物与会话 Review</a> ·
   <a href="#agent-与-mcp">Agent 与 MCP</a> ·
   <a href="#安全设计">安全设计</a>
@@ -90,6 +91,26 @@ python app.py --report
 
 演示会在终端打印 `ai-outputs` 路径，可粘贴到「目录审计」。按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 退出并移除临时目录。日常使用可直接运行 `app.py` 或双击 `启动.bat`：已安装可选的 `pywebview` 时打开桌面窗口，否则使用浏览器。
 
+## 实时状态栏
+
+```sh
+prune --statusline --harness claude
+prune --statusline --harness cursor --status-format json --lang en
+prune --statusline --status-format mini --watch --interval 120
+prune --open-ui
+prune --tray
+```
+
+用 `--current-session ID`、`AICLEAN_CURRENT_SESSION` 或 `--transcript-path PATH` 指定当前会话。也可以把 Claude Code 的 `statusLine` 命令设为 `prune --statusline --no-wait --link`。Prune 只取标准输入当前可读的前 64 KiB，使用会话 ID、路径和工作目录，不打开聊天正文。工具可由 `--harness`、`PRUNE_HARNESS` 或输入元数据指定。会话和当前工具可分别省略。
+
+**统计口径。** 总占用包含保留项；中文「可清」为默认天数下的 P1 + P2，`↓` 和英文 `safe` 仅计 P1。全部 AI 按 28 个工具键汇总，不搜索未识别目录。状态栏只展示估算，不执行回收。会话的主记录按次取文件大小，关联目录随快照更新；遇到同名会话可用记录路径区分。
+
+**刷新。** 默认缓存 120 秒。首次调用同步扫描；`--no-wait` 首次先显示省略号，过期时立即返回旧值并合并后台刷新。用 `--refresh` 或 `--ttl 0` 强制同步重扫。系统缓存目录的 `prune/status-cache.json` 保存各工具统计及有限的近期会话元数据（ID、记录路径、关联大小）；本地服务地址保存在同目录的 `ui-server.json`。两个文件在 POSIX 上均为 0600。`--link` 仅在本地服务在线时生成 OSC 8 链接。
+
+**编辑器。** 安装 Prune CLI 后，从 Release 下载 VSIX，或从源码运行 `python3 packaging/build.py --target vsix`。执行 `code --install-extension dist/prune-statusbar-2.1.0.vsix`，也可以在 Cursor、Windsurf、Trae / TRAE SOLO、Antigravity 的扩展菜单里选择「从 VSIX 安装」。右下角单击打开完整界面，复用已启动的本机服务。找不到 CLI 时设置 [prune.command](extensions/prune-statusbar/README.md)。
+
+**菜单栏和终端。** macOS 可用 `prune --write-swiftbar "$HOME/SwiftBar/prune.2m.sh"` 生成插件，将 SwiftBar / xbar 指向该目录。原生托盘可在 Prune 所在的 Python 环境装 `pystray pillow`（macOS 也可装 `rumps`）。未安装时，`prune --tray` 输出 Waybar、tmux、Starship、zsh 和 PowerShell 配置示例，不改动用户配置。
+
 ## 产物与会话 Review
 
 **目录审计。** 进入「产物审计」，指定一个输出目录。若 `report_v1.md` 旁标明 → `report_v2.md`，先打开新版核实内容，再勾选旧版。整目录按一项计算，默认不勾选。
@@ -104,7 +125,7 @@ python app.py --report
 
 安装 wheel 后可将下方服务配置替换为 `{"command":"prune-mcp","args":[]}`。支持 MCP Apps 的客户端调用 `open_prune_ui`（参数 `{}`）或 `scan_ai_caches` 即可内嵌显示空间图（`ui://prune/app.html`）。点击方块检视规则，勾选 P1–P3 只生成预览；会话页只列元数据。开发时可用 `PRUNE_MCP_APP_HTML` 指定本地 HTML 文件，重新读取资源即生效。
 
-需要完整界面时，点击「在浏览器中打开完整界面」或调用 `open_prune_ui` 并传 `{"launch_browser":true}`。独立服务只监听本机，返回可点击的链接；闲置 30 分钟后自动退出。默认调用不启动浏览器或 HTTP 服务。
+`open_prune_ui` 与 `scan_ai_caches` 可传 `harness` 和 `current_session`，顶部随扫描刷新本会话、当前工具和全部 AI 的占用。筛选后不会把局部扫描冒充全量。需要完整界面时，点击「在浏览器中打开完整界面」或调用 `open_prune_ui` 并传 `{"launch_browser":true}`。独立服务只监听本机，返回可点击的链接；闲置 30 分钟后自动退出。默认调用不启动浏览器或 HTTP 服务。
 
 加载 [skills/ai-cache-cleaner/SKILL.md](skills/ai-cache-cleaner/SKILL.md)，或在 MCP 客户端添加以下配置。工作目录不在仓库根目录时，把 `app.py` 换成绝对路径；Windows 可将 `python3` 换成 `python`。
 

@@ -34,6 +34,9 @@ def schema_manifest():
                      "Apply：仅执行确认过的计划"],
         "commands": {
             "demo": "python3 app.py --demo",
+            "statusline": "python3 app.py --statusline [--harness KEY] [--status-format json]",
+            "tray": "python3 app.py --tray",
+            "open_ui": "python3 app.py --open-ui",
             "scan": "python3 app.py --format agent [--tool KEY] [--priority N] [--fast] [--min-size 10MB] [--limit 20]",
             "inspect": "python3 app.py --inspect ID [--age DAYS] --format agent",
             "plan": "python3 app.py --clean --rule ID[:DAYS] --save-plan --format agent",
@@ -182,11 +185,21 @@ def scan_result(*, rules=None, tools=None, priorities=None, exclude_rules=None, 
     return result
 
 
-def scan_caches(*, min_size=0, limit=20, verbose=False, **filters):
+def scan_caches(*, min_size=0, limit=20, verbose=False, telemetry=False,
+                harness=None, current_session=None, **filters):
     minimum = parse_size(min_size)
     _natural(limit, "--limit")
-    return format_agent_scan(scan_result(**filters), min_size=minimum, limit=limit,
-                             verbose=verbose, filters=filters)
+    result = scan_result(**filters)
+    data = format_agent_scan(result, min_size=minimum, limit=limit, verbose=verbose, filters=filters)
+    if telemetry:
+        from .statusline import scan_scopes
+        data.update(scan_scopes(result, filters, harness, current_session))
+        # Preserve explicitly requested scopes when the embedded app refreshes.
+        if harness:
+            data["filters"]["harness"] = harness
+        if current_session:
+            data["filters"]["current_session"] = current_session
+    return data
 
 
 def cleanable_size(item):

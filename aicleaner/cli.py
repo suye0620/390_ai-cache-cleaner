@@ -15,9 +15,6 @@ import json
 import os
 import sys
 import time
-import webbrowser
-
-from aicleaner.fsutil import format_size as fmt
 
 
 def _json(data):
@@ -35,6 +32,7 @@ def _output(data, style):
 
 def report(args, filters):
     from aicleaner import agent
+    from aicleaner.fsutil import format_size as fmt
     from aicleaner.rules import PRIORITIES
     from aicleaner.scanner import TOOL_NAMES
 
@@ -61,6 +59,7 @@ def report(args, filters):
 
 def clean(args, filters):
     from aicleaner import agent, engine, paths
+    from aicleaner.fsutil import format_size as fmt
     from aicleaner.cleaner import Cleaner
     from aicleaner.scanner import TOOL_NAMES
 
@@ -173,14 +172,90 @@ def _session_options(ap, a):
         ap.error("仅会话计划接受 --scope 和 --mode；--session-key 需配合 --review 或 --save-plan")
 
 
-def _parse(ap, argv):
+def _live_options(ap, action):
+    """Keep the prompt path independent of scanner, MCP, HTTP and AI imports."""
+    action.add_argument("--statusline", action="store_true", help="显示当前会话、工具和全部 AI 的占用")
+    action.add_argument("--tray", action="store_true", help="运行系统托盘或显示安装说明")
+    action.add_argument("--open-ui", action="store_true", help="复用或启动独立本地界面")
+    action.add_argument("--write-swiftbar", metavar="PATH", help="生成 SwiftBar / xbar 脚本")
+    ap.add_argument("--harness", metavar="KEY", help="当前工具，默认取 PRUNE_HARNESS 或输入元数据")
+    ap.add_argument("--transcript-path", help="本会话记录路径，只统计大小")
+    ap.add_argument("--status-format", choices=("compact", "mini", "json", "xbar"), default="compact")
+    ap.add_argument("--ttl", type=int, default=120, help="状态缓存有效秒数，0 强制同步刷新")
+    ap.add_argument("--lang", choices=("zh", "en"), default="zh")
+    ap.add_argument("--refresh", action="store_true", help="立即重扫并更新状态缓存")
+    ap.add_argument("--refresh-only", action="store_true", help="仅更新缓存，无输出")
+    ap.add_argument("--no-wait", action="store_true", help="首次扫描也在后台执行")
+    ap.add_argument("--link", action="store_true", help="本地界面运行时添加 OSC 8 链接")
+    ap.add_argument("--watch", action="store_true", help="在终端原地刷新")
+    ap.add_argument("--interval", type=int, default=180, help="托盘或终端刷新间隔（秒）")
+
+
+def _live(ap, args):
+    if args.open_ui:
+        from aicleaner.server import open_ui
+        url, opened = open_ui()
+        print(url)
+        return 0 if opened else 1
+    if args.write_swiftbar is not None:
+        from aicleaner.tray import write_swiftbar
+        print(write_swiftbar(args.write_swiftbar))
+        return 0
+    from aicleaner import statusline
+    if args.interval <= 0 or args.ttl < 0:
+        ap.error("--interval 必须为正整数，--ttl 必须为非负整数")
+    if args.harness is not None:
+        statusline.harness_key(args.harness)
+    if args.tray and not args.watch:
+        from aicleaner.tray import run_tray
+        return run_tray(args.harness, args.interval)
+    if args.refresh_only:
+        return statusline.refresh_only()
+    opts = dict(harness=args.harness, current_session=args.current_session,
+                transcript_path=args.transcript_path, stdin_data=statusline.read_stdin(),
+                ttl=args.ttl, refresh=args.refresh, no_wait=args.no_wait, lang=args.lang)
+    if args.watch:
+        from aicleaner.tray import watch
+        return watch(interval=args.interval, fmt=args.status_format, link=args.link, **opts)
+    data = statusline.collect_status(**opts)
+    print(statusline.format_status(data, args.status_format, args.lang, args.link))
+    return 0
+
+
+def _fake_root(ap, a):
+    if a.fake_root is not None:
+        if not a.fake_root.strip():
+            ap.error("--fake-root 不能为空")
+        os.environ["AICLEAN_FAKE_ROOT"] = os.path.abspath(a.fake_root)
+
+
+def _parse(ap, argv, options):
+    ap.add_argument("--fake-root", help="测试用：把用户目录指向这个文件夹")
+    ap.add_argument("--current-session", metavar="ID", help="本会话真实 ID，默认取 AICLEAN_CURRENT_SESSION")
+    action = ap.add_mutually_exclusive_group()
+    live = options & {"--statusline", "--tray", "--open-ui", "--write-swiftbar"}
+    if live or options & {"--help", "-h"}:
+        _live_options(ap, action)
+    if live and not options & {"--help", "-h"}:
+        a = ap.parse_args(argv)
+        _fake_root(ap, a)
+        if a.current_session is not None and not a.current_session.strip():
+            ap.error("--current-session 不能为空")
+        if a.refresh_only and (not a.statusline or a.watch):
+            ap.error("--refresh-only 仅用于单次 --statusline")
+        if not (a.statusline or (a.tray and a.watch)):
+            allowed = {"--fake-root", *live}
+            if a.tray:
+                allowed.update(("--harness", "--interval"))
+            if any(k.startswith("--") and k not in allowed for k in options):
+                ap.error("当前操作不接受状态栏参数")
+        return a, None
+
     from aicleaner import agent, ai_review, artifacts
 
     ap.add_argument("--browser", action="store_true", help="用浏览器打开界面")
     ap.add_argument("--serve", action="store_true", help="只启动本地服务，不打开窗口")
     ap.add_argument("--port", type=int)
-    ap.add_argument("--fake-root", help="测试用：把用户目录指向这个文件夹")
-    action = ap.add_mutually_exclusive_group()
     action.add_argument("--demo", action="store_true", help="用临时模拟目录体验界面，退出时移除")
     action.add_argument("--report", action="store_true", help="只输出扫描报告")
     action.add_argument("--clean", action="store_true", help="默认只预览优先级 1 的安全清理项")
@@ -207,7 +282,6 @@ def _parse(ap, argv):
     ap.add_argument("--ai-base-url", metavar="URL", help="OpenAI 兼容 API 地址；密钥仅从环境变量读取")
     ap.add_argument("--ai-consent-send", action="store_true", help="明确授权将本次脱敏摘要发送给所选 AI")
     ap.add_argument("--session-key", action="append", metavar="KEY", help="指定 Review 或计划的会话键，可重复")
-    ap.add_argument("--current-session", metavar="ID", help="本会话真实 ID，默认取 AICLEAN_CURRENT_SESSION")
     ap.add_argument("--scope", choices=("intermediates", "all"), help="会话计划默认仅中间产物，all 还包含聊天记录")
     ap.add_argument("--min-size", help="按总占用筛选，如 500KB、10MB、1GB 或字节数")
     ap.add_argument("--limit", type=int, help="上限：Agent 默认 20，产物和会话默认 30，Review 默认 15，0 不限")
@@ -226,10 +300,7 @@ def _parse(ap, argv):
         ap.error("--demo 使用独立模拟目录，不能指定 --fake-root 或报告格式")
     if a.port is not None and not 0 <= a.port <= 65535:
         ap.error("--port 必须在 0 到 65535 之间")
-    if a.fake_root is not None:
-        if not a.fake_root.strip():
-            ap.error("--fake-root 不能为空")
-        os.environ["AICLEAN_FAKE_ROOT"] = os.path.abspath(a.fake_root)
+    _fake_root(ap, a)
     audit = a.artifacts is not None
     _session_options(ap, a)
     if (a.kind or a.select) and not audit:
@@ -308,7 +379,7 @@ def main_demo():
 
 
 def main(*defaults):
-    from aicleaner import APP_TITLE, __version__, agent
+    from aicleaner import APP_TITLE, __version__
 
     if sys.platform == "win32" and getattr(sys, "frozen", False) and len(sys.argv) > 1:
         _windows_pipes()
@@ -323,12 +394,15 @@ def main(*defaults):
     if options & {"--help", "-h", "--version"} and options & {"--mcp", "--describe", "--json", "--format"}:
         ap.error("帮助或版本信息不能与结构化输出一起使用")
     try:
-        args, filters = _parse(ap, argv)
+        args, filters = _parse(ap, argv, options)
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        if filters is None:
+            return _live(ap, args)
         if args.mcp:
             from aicleaner.mcp_server import serve
             return serve()
-        if hasattr(sys.stdout, "reconfigure"):
-            sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        from aicleaner import agent
         if args.describe:
             return _json(agent.schema_manifest())
         if args.inspect is not None:
@@ -362,8 +436,16 @@ def main(*defaults):
 
 
 def _launch(ap, args):
+    import webbrowser
     from aicleaner import APP_NAME, APP_TITLE
-    from aicleaner.server import serve
+    from aicleaner.server import running_ui_url, serve
+
+    if args.browser and not (args.demo or args.serve or args.port):
+        url = running_ui_url()
+        if url:
+            print(url)
+            webbrowser.open(url)
+            return 0
 
     try:
         app, httpd, url = serve(args.port or 0)

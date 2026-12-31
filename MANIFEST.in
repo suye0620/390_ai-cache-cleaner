@@ -1,7 +1,8 @@
 include app.py build.bat requirements.txt tools/preview.py
-include tests/fixtures_cleaner.py
+include tests/fixtures_cleaner.py tests/statusbar_smoke.js
 include .github/workflows/ci.yml .github/workflows/release.yml
 recursive-include scripts *.sh *.ps1
 recursive-include packaging *.py *.desktop *.sh
+recursive-include extensions/prune-statusbar package.json extension.js README.md
 recursive-include assets *.ico *.svg *.png *.gif
 recursive-include skills SKILL.md
