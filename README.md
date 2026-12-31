@@ -1,93 +1,241 @@
-# AI 缓存清理
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
+    <img src="assets/hero-light.svg" width="100%" alt="Prune · AI 空间修剪 — 在本机审计 AI 编程工具的缓存、旧版产物与会话">
+  </picture>
+</p>
 
-重度使用 Claude Code、Codex、Cursor 这类 AI 编程工具后，C 盘会慢慢堆满会话记录、浏览器缓存、旧版本程序、MCP 依赖包和本地模型。这个工具会找出这些数据，按优先级告诉你哪些可以放心删、哪些要谨慎，然后用方块图把占用情况画出来。
+<p align="center">点开一个方块，看看谁占了空间、哪些文件可以回收、哪些需要留下。</p>
 
-- **方块图**：方块越大占用越多，按工具分组；颜色可以切换为「优先级 / 工具 / 类型」，大小可以切换为「总占用 / 可清理」。点击分组标题放大查看单个工具。
-- **优先级**：
-  - 🟢 **安全清理**：纯缓存，删除后会自动重新生成（浏览器缓存、npx/uv 包缓存、旧版运行环境等）
-  - 🟡 **建议清理**：旧日志、旧版本程序、临时文件、编辑快照
-  - 🟠 **谨慎清理**：会话历史、本地模型、Cowork 虚拟机镜像，删除后找不回或要重新下载
-  - ⚪ **建议保留**：配置、登录信息、数据库、记忆，本工具不会清理
-  - 🟣 **未识别**：名字像 AI 工具、但不在内置规则里的大目录，只展示不清理
-- **按时间清理**：会话记录、日志等可以选「只清理 30 天前没再用过的内容」，详情里有各时间段的占用柱状图。
-- **安全**：默认移到回收站；不跟随符号链接和目录联接；配置、密钥类文件名一律跳过；只删除规则允许的路径；检测到对应软件正在运行时会提醒先退出。
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#preview">界面预览</a> ·
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#产物与会话-review">产物与会话 Review</a> ·
+  <a href="#agent-与-mcp">Agent 与 MCP</a> ·
+  <a href="#安全设计">安全设计</a>
+</p>
 
-## 使用
+<p align="center">
+  <a name="preview"></a>
+  <img src="assets/demo.gif" width="100%" alt="Prune 从深色 BLOCK 缩放到 ASCII 树图，审计目录、授权查看会话摘要，再切换浅色主题">
+  <br>
+  <sub>本机演示 · 使用隔离的模拟目录和合成对话，未执行清理。</sub>
+</p>
 
-到 [Releases](https://github.com/Liyucheng1997/ai-cache-cleaner/releases/latest) 下载 `AICacheCleaner-*-win-x64.exe`，双击运行即可（Windows 10/11，无需安装 Python）。未签名程序首次运行时 SmartScreen 可能提示，选择「仍要运行」。
+<table>
+  <tr>
+    <td width="50%">
+      <a href="assets/preview-ascii.png"><img src="assets/preview-ascii.png" width="100%" alt="按工具折叠的 ASCII 树图，逐行对照可清理量与总占用"></a>
+      <br><code>01 / ASCII 交互树图</code>
+    </td>
+    <td width="50%">
+      <a href="assets/preview-light.png"><img src="assets/preview-light.png" width="100%" alt="浅色 BLOCK 块图，用面积和纹理区分空间占用与优先级"></a>
+      <br><code>02 / 建筑制图纸浅色主题</code>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <a href="assets/preview-sessions.png"><img src="assets/preview-sessions.png" width="100%" alt="授权后展开 Antigravity 会话，对照脱敏摘要、最终成果与中间产物"></a>
+      <br><code>03 / 跨会话产物与脱敏 Review</code>
+    </td>
+  </tr>
+</table>
 
-从源码运行（需要 Python 3.10+）：
+## 核心能力
 
-```bash
-python app.py
+```text
+Prune
+  ├─ 01  Rules       154 条内置规则，定位缓存、日志、模型与产物
+  ├─ 02  Directory   指定输出目录，找出同族旧版、备份与中间产物
+  └─ 03  Sessions    按会话区分成果与草稿，授权后才做跨会话脱敏 Review
+
+  Scan → Inspect / Review → Plan & Confirm → Trash
 ```
 
-或双击 `启动.bat`。其他参数：
+**BLOCK 看分布，ASCII 核对明细。** 点击组名放大或折叠，按 <kbd>/</kbd> 搜索。切换「总占用 / 可清理」，就能看出时间条件和保留规则排除了多少内容。勾选项不会随筛选消失，确认前留意「含筛选外」。
 
-```bash
+## 快速开始
+
+**Python 3.10+** · 浏览器、CLI 和 MCP 只需标准库。在仓库根目录任选一条，依次为本机界面、隔离演示和只读报告。
+
+**macOS / Linux**
+
+```sh
+python3 app.py --browser
+python3 tools/preview.py
+python3 app.py --report
+```
+
+**Windows · PowerShell**
+
+```powershell
 python app.py --browser
-```
-
-```bash
+python tools/preview.py
 python app.py --report
 ```
 
-`--browser` 用默认浏览器打开界面；`--report` 只在终端输出扫描报告，不启动界面，也不会删除任何东西。
+演示会在终端打印 `ai-outputs` 路径，可粘贴到「目录审计」。按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 退出并移除临时目录。日常使用可直接运行 `app.py` 或双击 `启动.bat`：已安装可选的 `pywebview` 时打开桌面窗口，否则使用浏览器。
 
-## 能识别的工具
+## 产物与会话 Review
 
-| 工具 | 主要内容 |
+**目录审计。** 进入「产物审计」，指定一个输出目录。若 `report_v1.md` 旁标明 → `report_v2.md`，先打开新版核实内容，再勾选旧版。整目录按一项计算，默认不勾选。
+
+**全部会话产物。** 列表只看元数据。可以直接核对草稿和最终成果，无需读取聊天记录。要了解上下文，先勾选会话，再点「授权并 Review 聊天记录」；未勾选时，范围是当前筛选下所有可访问会话。
+
+展开会话即可对照首条需求、最近回复、脱敏次数和文件明细。**阅读授权不等于清理授权。** Web 端需二次确认，且仅回收所选会话的中间产物。
+
+## Agent 与 MCP
+
+加载 [skills/ai-cache-cleaner/SKILL.md](skills/ai-cache-cleaner/SKILL.md)，或在 MCP 客户端添加以下配置。工作目录不在仓库根目录时，把 `app.py` 换成绝对路径；Windows 可将 `python3` 换成 `python`。
+
+```json
+{
+  "mcpServers": {
+    "prune": { "command": "python3", "args": ["app.py", "--mcp"] }
+  }
+}
+```
+
+将 `./ai-outputs` 换成实际输出目录。体验演示时保持服务运行，另开终端使用它打印的绝对路径。
+
+```sh
+python3 app.py --describe
+python3 app.py --format agent-md --fast
+python3 app.py --artifacts ./ai-outputs --age 7 --format agent-md
+```
+
+跨会话 Review 先用 `--sessions --review` 核对待授权范围。**仅在明确同意后**，将 `KEY` 换成获准的会话键：
+
+```sh
+python3 app.py --sessions --review --read-transcripts --session-key KEY --format agent-md
+```
+
+## 安全设计
+
+1. **优先回收。** 回收失败绝不静默改为永久删除；清空回收站或废纸篓后才释放空间。
+2. **不穿越链接。** 不跟随符号链接或目录联接，不沿链接处理目标内容。
+3. **复核新版。** 回收同族旧版前再次核验保留版本，缺失或变化就拦截。
+4. **先授权，再读取。** 跨会话读取需明确同意，识别出的常见密钥自动替换为 `[REDACTED]`。
+5. **逐次确认。** Agent 清理统一走一次性 `plan_id + confirm_token`；缓存和会话计划检测到相关软件运行时默认阻断。
+
+---
+
+<details>
+<summary><strong>完整识别清单（24 类 AI 工具 · 154 条规则）</strong></summary>
+
+| 工具或类别 | `--tool` | 规则 | 主要识别内容 |
+| --- | --- | ---: | --- |
+| Claude Code | `claude_code` | 14 | 会话、文件与 Shell 快照、MCP 日志、下载、计划、旧版本 |
+| Claude 桌面版 | `claude_desktop` | 9 | 浏览器缓存、Cowork 镜像、沙盒缓存、安装包 |
+| Codex | `codex` | 15 | 会话与归档、快照、建议、迁移、听写、附件、工作树、旧运行环境 |
+| ChatGPT 桌面版 | `chatgpt` | 1 | Windows 应用包内的浏览器缓存 |
+| Cursor | `cursor` | 8 | 编辑器缓存、历史、扩展和插件任务 |
+| Windsurf | `windsurf` | 8 | 同上 |
+| Trae / Trae CN | `trae` | 16 | 两套编辑器目录 |
+| Kiro | `kiro` | 8 | 编辑器缓存、历史、扩展和插件任务 |
+| Qoder | `qoder` | 8 | 同上 |
+| Antigravity | `antigravity` | 14 | 编辑器、会话草稿、修订、临时媒体、操作录像 |
+| Gemini CLI | `gemini` | 1 | 项目临时数据 |
+| VS Code | `vscode` | 8 | 编辑器缓存、历史、扩展和插件任务 |
+| Zed | `zed` | 2 | 编辑器缓存、日志 |
+| Cherry Studio | `cherry_studio` | 2 | 浏览器缓存、日志 |
+| Chatbox | `chatbox` | 2 | 浏览器缓存、日志 |
+| GitHub Copilot | `copilot` | 2 | CLI 会话、日志 |
+| OpenCode | `opencode` | 4 | 代码快照、日志、桌面缓存、自动安装的依赖 |
+| 其他 AI 工具 | `other_ai` | 5 | Continue 索引与会话、Aider 缓存、Qwen Code 临时数据 |
+| Ollama | `ollama` | 5 | 本地模型、日志、更新与界面缓存 |
+| LM Studio | `lmstudio` | 3 | 本地模型、服务日志、浏览器缓存 |
+| 模型缓存 | `model_hub` | 7 | Hugging Face、PyTorch、ModelScope、Triton、vLLM、MLX 等 |
+| MCP / 依赖缓存 | `dev_cache` | 11 | npx、npm、uv、pip、pnpm、bun、conda、浏览器旧版等 |
+| 崩溃转储 | `system` | 1 | AI 应用崩溃转储 |
+| 未识别目录 | `unknown` | 0 | 按目录名与大小动态发现，仅展示 |
+
+[规则源表](aicleaner/rules.py) 中，1 级为可再生缓存等安全项，2 级含旧版本与回退快照，3 级含模型、工作树及会话。**4 级保留项和 5 级未识别项只展示。** 首次扫描只预选可清理的 1 级项。
+
+**内置产物规则** · 在「按类型 → 中间与旧版产物」查看。
+
+| 工具 | 规则 ID · 默认天数 | 边界 |
+| --- | --- | --- |
+| Antigravity | `ag_brain_sys` 7、`ag_brain_scratch` 14、`ag_artifact_revs` 7 | 仅会话内日志、草稿、证据和数字修订；保留主文档，不碰顶层 scratch 项目 |
+| Codex | `cx_intermediate` 14、`cx_artifacts` 30、`cx_plans` 30 | 建议、迁移、听写、可视化、附件和计划，重要内容先另存 |
+| Claude Code | `cc_downloads` 14、`cc_plans` 30 | 下载残留与计划草稿 |
+
+**会话关联** · Antigravity 识别 `brain/<ID>`；Claude Code 按项目和会话 ID 关联历史与待办；Codex 只关联能唯一匹配的差异与 Shell 快照。编辑器内的 Cline、Roo Code、Kilo Code 按扩展和任务 ID 关联检查点。
+
+</details>
+
+<details>
+<summary><strong>完整 CLI 参数、筛选与退出码参考</strong></summary>
+
+| 入口 | 参数及行为 |
 | --- | --- |
-| Claude Code | 会话记录（projects）、文件编辑快照、调试日志、Shell 快照、MCP 日志、旧版本程序、临时草稿区 |
-| Claude 桌面版 | 浏览器缓存、日志、内置 Claude Code 旧版本、Cowork 虚拟机镜像、MSIX 沙盒内工具缓存 |
-| Codex | 会话记录（含 .jsonl.zst）、已归档会话、日志、临时文件、旧版运行环境、生成的图片、工作树、桌面版缓存 |
-| Cursor / Windsurf / Trae / Kiro / Qoder / Antigravity / VS Code | 编辑器缓存、日志、工作区存储、本地文件历史、扩展旧版本、Cline / Roo Code / Kilo Code 任务与检查点 |
-| Gemini CLI、Copilot CLI、OpenCode、Continue、Aider、Qwen Code | 会话、检查点、日志、缓存 |
-| Ollama、LM Studio、Hugging Face、PyTorch、ModelScope 等 | 本地模型、更新安装包、编译缓存 |
-| MCP / 依赖缓存 | npx 临时包、npm / uv / pip / pnpm / bun 缓存、Playwright / Puppeteer 旧版浏览器、conda 安装包 |
+| 启动 | `-h` / `--help`、`--version`；`--browser` 用浏览器，`--serve` 只开本地服务，`--port 0` 自动选端口 |
+| 隔离 | `--fake-root DIR` 或 `AICLEAN_FAKE_ROOT` 把用户目录映射到 `DIR/home`、回收站映射到 `DIR/Trash`。默认模拟 Windows 布局，`AICLEAN_FAKE_PLATFORM` 可设为 `windows`、`macos`、`linux` |
+| 输出 | `--report` 文本报告，`--json` 保留原报告结构；`--format` 选 `text`、`json`、`agent`（结构化 JSON）、`agent-md`；`--describe` 输出接口清单，`--mcp` 走 stdio |
+| 过滤 | `--tool KEY`、`--priority 1…5`、`--rule ID[:DAYS]` 可重复，同类取并集、不同类取交集；`--exclude-tool`、`--exclude-rule` 排除例外 |
+| 检视 | `--inspect ID` 给出影响与精确预览；`--fast` 跳过未识别目录；`--min-size` 按总量筛选，支持字节或 KB、MB、GB、TB |
+| 展示 | `--verbose` 展开 Agent 样本；`--limit` 默认 Agent 20、目录和会话各 30、Review 15，0 不限。展示上限不限制清理范围 |
+| 缓存 | `--clean` 默认仅预览，可显式加 `--dry-run`。未指定规则或级别时只选 1 级。时间阈值依次取规则后缀、`--age DAYS`、规则默认值；0 不限 |
+| 目录 | `--artifacts DIR`，`--kind` 可选 `old_version`、`backup`、`intermediate`；重复 `--select REL_PATH` 精选扫描返回的相对路径 |
+| 会话 | `--sessions` 只列元数据，`--age` 为最少未活动天数；`--review` 评估重要性，按 `--session-key KEY` 精选，可重复；`--read-transcripts` 仅授权本次读取 |
+| 会话范围 | `--current-session ID` 或 `AICLEAN_CURRENT_SESSION` 只能填真实当前 ID。计划默认 `--scope intermediates`；仅经明确要求才用包含聊天记录的 `--scope all` |
+| 计划 | `--save-plan` 保存一次性计划；`--mode recycle` 默认回收，`--mode delete` 永久删除，须另行明确授权 |
+| 执行 | 确认后才用 `--apply PLAN_ID --confirm TOKEN`。先退出目标软件；`--allow-running` 仅在单独授权后用于计划执行 |
 
-每个工具根目录里没被规则覆盖的部分，会显示为灰色的「其他数据（建议保留）」，方便你看清到底是什么在占空间。
+**只预览，不执行：**
 
-## 添加或修改规则
-
-规则都在 [aicleaner/rules.py](aicleaner/rules.py)。每条规则写明路径、所属工具、类型、优先级和清理方式（`contents` 清空目录内容 / `whole` 删除匹配项 / `files` 按文件名删除 / `old_versions` 只保留最新版本），以及是否按时间筛选。改完运行测试：
-
-```bash
-python -m unittest discover -s tests -v
+```sh
+python3 app.py --inspect cx_logs --age 30 --format agent-md
+python3 app.py --clean --rule cx_logs:30 --save-plan --format agent
+python3 app.py --artifacts ./ai-outputs --select report_v1.md --save-plan --format agent
+python3 app.py --sessions --session-key KEY --save-plan --format agent
 ```
 
-测试在临时的假用户目录里进行，其中一项会检查所有规则之间没有路径重叠（避免重复统计）。
+- **目录**默认向下 6 层、至少 7 天，日志至少 3 天，补丁至少 7 天。拒绝系统目录、主目录和链接根，跳过版本库元数据、依赖和虚拟环境。`--kind` 可重复；保存计划不允许非零 `--limit`。**省略 `--select` 会纳入全部匹配项。** 自定义目录无法推断写入进程，请先停止写入。
+- **会话**遇 `consent_required`，先展示 `pending_consent_sessions` 和 `consent_prompt`，只对同意的范围重试。遇 `permission_required`，按 `grant_hint` 核实系统权限。大文件取首尾各 128 KiB；Zstandard 压缩日志只抽样头部，缺少 `compression.zstd` 时按元数据评估。摘要和报告仍可能包含项目名、用户路径或业务信息。
+- **会话计划**必须指定键，不接受列表过滤条件。两种范围都保护最终成果、记忆、受保护文件和 Codex 数据库。权限与评分均不替代清理确认。
+- **执行边界**：计划有效期 30 分钟，仅消费一次；执行前重算目标，变化时按计划类型拒绝执行或拦截对应项。兼容入口 `--clean --yes` 与 Web 内置规则弹窗为直接确认，不使用计划令牌。回执中 `trashed_bytes` 与 `freed_bytes` 分别表示移入回收站和实际释放量。
 
-想安全地试用清理功能，可以生成一个演示目录：
+**退出码** · `0` 成功 · `1` 部分失败或拦截 · `2` 参数错误 · `3` 需授权、计划无效或过期、运行阻断或系统操作失败。
 
-```bash
-python tools/make_demo.py
+</details>
+
+<details>
+<summary><strong>跨平台适配、MCP 10 工具清单与测试打包</strong></summary>
+
+| 平台 | 识别位置 | 默认去向 | 进程 / 打开位置 |
+| --- | --- | --- | --- |
+| Windows | 用户目录、AppData、应用沙盒 | 系统回收站 | tasklist / 资源管理器 |
+| macOS | 用户目录、Library 下的 Application Support、Caches、Logs | 废纸篓 | ps / Finder |
+| Linux | 用户目录、XDG 配置和缓存 | FreeDesktop 回收站 | ps / xdg-open |
+
+**MCP Stdio** · `python3 app.py --mcp`，标准输出只写协议结果。
+
+| 范围 | 工具 |
+| --- | --- |
+| 缓存 | `scan_ai_caches` · `inspect_cache_rule` · `plan_cache_clean` |
+| 目录 | `scan_stale_artifacts` · `plan_artifact_clean` |
+| 会话 | `list_all_sessions` · `review_session_transcripts` · `plan_session_clean` |
+| 复查与执行 | `check_running_ai_tools` · `apply_cache_clean` |
+
+目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
+
+**本地 HTTP** · 只监听 `127.0.0.1`。目录审计 `/api/artifacts/{scan,clean}` 与会话审计 `/api/sessions/{list,review,clean}` 均使用 POST，校验 Host、X-Token 并共享忙锁。Web Review 缺少显式布尔授权返回 403。导出文件为 `prune-report.md`、`prune-report.json`；复制 ASCII 报告保留当前筛选与勾选，不包含本机路径。
+
+**开发验证** · Python 测试使用临时目录与回环 HTTP，不需要真实用户数据。
+
+```sh
+python3 -W default -m unittest discover -s tests -v
+node --check web/app.js
+git diff --check
+git diff --check main..HEAD
 ```
 
-```bash
-python app.py --fake-root demo_home
-```
+Windows 下用 `build.bat` 安装打包工具 PyInstaller 和可选桌面组件 pywebview，生成 `dist\Prune.exe`。Python 包名仍为 `aicleaner`，入口仍为 `app.py`。
 
-## 打包
+</details>
 
-```bash
-build.bat
-```
+---
 
-生成 `dist\AICacheCleaner.exe`（PyInstaller 单文件，界面使用 pywebview + 系统自带的 WebView2）。
-
-## 结构
-
-```
-app.py               启动入口
-aicleaner/
-  rules.py           工具与规则定义
-  engine.py          规则展开、扫描统计、清理计划、安全检查
-  scanner.py         并行扫描、其他数据统计、未识别目录发现、进程检测
-  cleaner.py         执行清理（回收站 / 永久删除）
-  fsutil.py          目录遍历、删除、回收站（不跟随链接）
-  server.py          本地 HTTP 服务（仅 127.0.0.1，随机令牌校验）
-web/                 界面（原生 HTML/CSS/JS，无外部依赖）
-tests/               单元测试
-tools/make_demo.py   生成演示目录
-```
+<p align="center"><sub>Prune · AI 空间修剪　/　开源项目 · 欢迎提交规则与测试　/　v2.0.0</sub></p>

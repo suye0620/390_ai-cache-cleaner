@@ -1,30 +1,53 @@
-"""用户目录定位与路径展开。
-
-设置环境变量 AICLEAN_FAKE_ROOT 后，所有目录都会指向这个假根目录，测试时不会碰到真实数据。
-"""
+"""平台路径展开；AICLEAN_FAKE_ROOT 始终使用隔离的 home，不继承真实用户目录。"""
 import glob
 import os
+import sys
+import tempfile
+
+
+def platform_name():
+    name = os.environ.get("AICLEAN_FAKE_PLATFORM", "").lower() or sys.platform
+    if name in ("nt", "windows", "win32", "win"):
+        return "windows"
+    if name in ("darwin", "macos", "mac"):
+        return "macos"
+    return "linux"
 
 
 def _bases():
     fake = os.environ.get("AICLEAN_FAKE_ROOT")
-    if fake:
-        home = os.path.join(fake, "home")
-        return {
-            "~": home,
-            "%USERPROFILE%": home,
-            "%APPDATA%": os.path.join(home, "AppData", "Roaming"),
-            "%LOCALAPPDATA%": os.path.join(home, "AppData", "Local"),
-            "%TEMP%": os.path.join(home, "AppData", "Local", "Temp"),
-        }
-    home = os.path.expanduser("~")
-    local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+    home = os.path.abspath(os.path.join(fake, "home") if fake else os.path.expanduser("~"))
+    # 既有演示与测试夹具是 Windows 布局，只有显式选择模拟平台才切换。
+    platform = "windows" if fake and not os.getenv("AICLEAN_FAKE_PLATFORM") else platform_name()
+
+    def env_dir(key, default):
+        path = None if fake else os.environ.get(key)
+        if path and os.path.isabs(path) and not is_within(home, path):
+            return os.path.normpath(path)
+        return default
+
+    roaming = env_dir("APPDATA", os.path.join(home, "AppData", "Roaming"))
+    local = env_dir("LOCALAPPDATA", os.path.join(home, "AppData", "Local"))
+    temp = env_dir("TEMP", os.path.join(local, "Temp"))
+    support, data, cache, logs, tmp = roaming, local, local, local, temp
+    if platform != "windows":
+        tmp = os.path.join(home, "tmp") if fake else tempfile.gettempdir()
+        if platform == "macos":
+            library = os.path.join(home, "Library")
+            support = data = os.path.join(library, "Application Support")
+            cache = os.path.join(library, "Caches")
+            logs = os.path.join(library, "Logs")
+        else:
+            support = env_dir("XDG_CONFIG_HOME", os.path.join(home, ".config"))
+            data = env_dir("XDG_DATA_HOME", os.path.join(home, ".local", "share"))
+            cache = env_dir("XDG_CACHE_HOME", os.path.join(home, ".cache"))
+            logs = env_dir("XDG_STATE_HOME", os.path.join(home, ".local", "state"))
     return {
-        "~": home,
-        "%USERPROFILE%": home,
-        "%APPDATA%": os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming"),
-        "%LOCALAPPDATA%": local,
-        "%TEMP%": os.environ.get("TEMP") or os.path.join(local, "Temp"),
+        "~": home, "%USERPROFILE%": home, "%APPDATA%": roaming, "%LOCALAPPDATA%": local,
+        "%TEMP%": temp, "%APP_SUPPORT%": support, "%APP_LOCAL%": data,
+        "%APP_CACHE%": cache, "%APP_LOGS%": logs, "%TMP%": tmp,
+        # Windows 的 Local/uv 和 Local/pip 还包含非缓存数据，不能当成 POSIX 缓存根。
+        "%POSIX_CACHE%": os.path.join(home, ".cache") if platform == "windows" else cache,
     }
 
 
@@ -36,28 +59,47 @@ def home():
     return _bases()["~"]
 
 
+def _split(pattern, mapping):
+    pattern = pattern.replace("\\", "/")
+    key, _, tail = pattern.partition("/")
+    base = mapping.get(key)
+    return (base, tail) if base else ("", pattern)
+
+
 def expand_one(pattern):
-    """把 '~/.claude/*' 这类写法替换成真实路径（不展开通配符）。"""
-    b = _bases()
-    p = pattern.replace("\\", "/")
-    for key in ("%USERPROFILE%", "%APPDATA%", "%LOCALAPPDATA%", "%TEMP%"):
-        if p.startswith(key):
-            p = b[key] + p[len(key):]
-            break
-    else:
-        if p == "~" or p.startswith("~/"):
-            p = b["~"] + p[1:]
-    return os.path.normpath(p)
+    """替换路径的首段，不展开通配符。"""
+    base, tail = _split(pattern, _bases())
+    return os.path.normpath(os.path.join(base, tail))
 
 
 def expand(pattern):
-    """展开通配符，返回存在的路径列表（已排序、去重）。"""
-    p = expand_one(pattern)
-    if any(ch in p for ch in "*?["):
-        found = glob.glob(p)
+    """展开规则；只将规则中的通配符用于匹配，用户目录名按字面处理。"""
+    mapping = _bases()
+    base, tail = _split(pattern, mapping)
+    if any(ch in tail for ch in "*?["):
+        found = glob.glob(os.path.join(glob.escape(base), tail))
     else:
+        p = os.path.normpath(os.path.join(base, tail))
         found = [p] if os.path.lexists(p) else []
-    return sorted(set(os.path.normpath(x) for x in found))
+    if not found or not base:
+        return sorted({os.path.normpath(p) for p in found})
+    # 以最外层可信根为锚，不把 home 下已被重定向的 AppData、Library 等当成可信根。
+    home = mapping["~"]
+    anchor = home if is_within(base, home) else base
+    real = os.path.realpath(anchor)
+    fake = os.environ.get("AICLEAN_FAKE_ROOT")
+    if fake and norm_key(real) != norm_key(os.path.join(os.path.realpath(fake), "home")):
+        return []
+
+    def safe_parent(path):
+        if path == anchor:
+            return True
+        parent = os.path.dirname(path)
+        expected = os.path.join(real, os.path.relpath(parent, anchor))
+        # 末级链接可参与清理，但不穿过任何改写扫描位置的父目录链接。
+        return is_within(parent, anchor) and norm_key(os.path.realpath(parent)) == norm_key(expected)
+
+    return sorted({os.path.normpath(p) for p in found if safe_parent(p)})
 
 
 def norm_key(path):
@@ -71,5 +113,4 @@ def is_within(child, parent):
 
 
 def allowed_bases():
-    b = _bases()
-    return [b["~"], b["%APPDATA%"], b["%LOCALAPPDATA%"], b["%TEMP%"]]
+    return list(dict.fromkeys(p for p in _bases().values() if os.path.dirname(p) != p))

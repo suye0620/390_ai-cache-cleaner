@@ -4,38 +4,47 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="token" content="__TOKEN__">
-<title>AI 缓存清理</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d1d1f'/%3E%3Crect x='7' y='7' width='9' height='18' rx='2' fill='%2330a46c'/%3E%3Crect x='18' y='7' width='7' height='8' rx='1.6' fill='%23e5b720'/%3E%3Crect x='18' y='17' width='7' height='8' rx='1.6' fill='%23e5732e'/%3E%3C/svg%3E">
+<title>Prune — AI 空间修剪</title>
+<link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/tokens.css">
 <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
 <div id="app">
   <header class="titlebar">
-    <div class="logo-mark" aria-hidden="true">
-      <svg width="18" height="18" viewBox="0 0 18 18"><rect x="1" y="1" width="9" height="16" rx="2" fill="currentColor"/><rect x="11.5" y="1" width="5.5" height="7" rx="1.6" fill="currentColor" opacity=".7"/><rect x="11.5" y="9.5" width="5.5" height="7.5" rx="1.6" fill="currentColor" opacity=".45"/></svg>
+    <h1><img src="/assets/mark.svg" alt="" width="22" height="22">Prune <small>AI 空间修剪</small></h1>
+    <span id="system" class="tabular"></span>
+    <div class="disk tabular" id="disk" hidden>
+      <span id="diskScale" aria-hidden="true"></span>
+      <span id="diskFree"></span>
     </div>
-    <div class="brand">
-      <div class="brand-name">AI 缓存清理</div>
-      <div class="brand-sub">看清 AI 编程工具占用了多少空间</div>
+    <div class="actions">
+      <button class="btn" id="btnArtifacts" aria-haspopup="dialog"><span class="tabular" aria-hidden="true">[±]</span>产物审计</button>
+      <button class="btn" id="btnScan"><svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>重新扫描</button>
+      <div class="export">
+        <button class="btn" id="btnExport" aria-haspopup="menu" aria-expanded="false" aria-controls="exportMenu" disabled>
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出
+        </button>
+        <div class="popover menu" id="exportMenu" role="menu" aria-label="导出扫描结果" hidden>
+          <button class="menu-item" role="menuitem" data-format="md">导出 Markdown 报告</button>
+          <button class="menu-item" role="menuitem" data-format="json">导出 JSON 数据</button>
+        </div>
+      </div>
+      <button class="btn theme" id="btnTheme" aria-label="切换深色 / 浅色" title="切换深色 / 浅色"></button>
     </div>
-    <div class="spacer"></div>
-    <div class="disk" id="disk" hidden>
-      <div class="disk-text"><span id="diskLabel"></span><span class="muted tabular" id="diskFree"></span></div>
-      <div class="disk-bar"><div class="disk-used" id="diskUsed"></div><div class="disk-ai" id="diskAi"></div></div>
-    </div>
-    <button class="btn" id="btnScan"><svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>重新扫描</button>
-    <button class="tb-round" id="btnTheme" title="切换深色 / 浅色"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
   </header>
 
-  <section class="stats" id="stats"></section>
+  <section class="stats register" id="stats" aria-label="空间统计"></section>
 
   <main class="main">
-    <section class="card map-card">
+    <section class="panel map-card" aria-label="空间分布">
       <div class="map-head">
         <div class="map-title">
-          <div class="crumbs" id="crumbs"></div>
-          <div class="map-hint muted">方块越大占用越多 · 点击方块看详情 · 点右上角圆圈加入清理</div>
+          <div class="crumbs" id="crumbs">空间分布</div>
+          <div class="seg" id="segView" role="tablist" aria-label="地图视图">
+            <button data-v="block" aria-label="BLOCK 块图">▓ BLOCK</button>
+            <button data-v="ascii" aria-label="ASCII 树图">├ ASCII</button>
+          </div>
         </div>
         <div class="map-controls">
           <div class="seg" id="segColor" role="tablist" aria-label="颜色">
@@ -49,34 +58,52 @@
           </div>
         </div>
       </div>
-      <div class="legend" id="legend"></div>
-      <div class="map-wrap">
+      <div class="legend" id="legend" role="group" aria-label="按图例筛选"></div>
+      <div class="map-wrap register">
+        <canvas id="field" aria-hidden="true"></canvas>
         <div class="treemap" id="treemap"></div>
-        <div class="map-overlay" id="overlay">
-          <div class="spinner"></div>
+        <div class="map-overlay" id="overlay" role="status">
+          <div id="wave" aria-hidden="true">░▒▓█▓▒░</div>
           <div class="ov-title" id="ovTitle">正在扫描…</div>
-          <div class="ov-sub muted tabular" id="ovSub"></div>
-          <div class="ov-bar"><div id="ovBar"></div></div>
+          <div id="ovBar" class="tabular"></div>
+          <div id="ovSub" class="muted tabular"></div>
+          <button class="btn btn-primary" id="btnRetry" hidden>重试</button>
         </div>
+      </div>
+      <div class="map-foot">
+        <span id="hint">点击组名放大 · 点击方块查看详情</span>
+        <span class="ruler" aria-hidden="true"></span>
+        <span id="coords" aria-hidden="true">XY ———,———</span>
+        <button id="copyTree" class="link" hidden>复制 ASCII 报告</button>
       </div>
     </section>
 
-    <aside class="card side">
+    <aside class="panel side" aria-label="清理检视">
       <div class="side-view" id="viewList">
         <div class="side-head">
-          <div class="side-title">清理建议</div>
+          <div class="side-title">清理建议<label class="clean-only"><input type="checkbox" id="onlyClean">仅看可清理</label></div>
+          <div class="search">
+            <span aria-hidden="true">&gt;</span>
+            <input id="search" type="search" autocomplete="off" placeholder="搜索规则、工具、分类或路径" aria-label="搜索规则、工具、分类、描述或路径" aria-keyshortcuts="/">
+            <kbd id="searchHint">[/]</kbd>
+            <button class="icon-btn" id="clearSearch" aria-label="清空搜索" hidden>×</button>
+          </div>
+          <div class="filter-bar" id="filters" hidden>
+            <span id="matches" role="status"></span>
+            <button class="link" id="clearFilters">清除筛选</button>
+          </div>
           <div class="quick">
             <button class="chip" data-quick="1">选中安全项</button>
             <button class="chip" data-quick="2">安全 + 建议</button>
-            <button class="chip" data-quick="0">清空</button>
+            <button class="chip" data-quick="0">清空选择</button>
           </div>
         </div>
         <div class="list" id="list"></div>
       </div>
       <div class="side-view detail" id="viewDetail" hidden></div>
       <footer class="side-foot">
-        <div class="seg seg-full" id="segMode">
-          <button data-v="recycle" class="active">移到回收站</button>
+        <div class="seg seg-full" id="segMode" role="tablist" aria-label="清理方式">
+          <button data-v="recycle" class="active">可恢复移除</button>
           <button data-v="delete">永久删除</button>
         </div>
         <div class="foot-row">
@@ -88,8 +115,67 @@
   </main>
 </div>
 
+<template id="artifactTemplate">
+  <div class="c-title"><span class="c-icon" aria-hidden="true">[±]</span>产物审计
+    <div class="seg" role="tablist" aria-label="审计范围">
+      <button role="tab" id="directoryTab" aria-selected="true" aria-controls="directoryPanel" class="active">目录审计</button>
+      <button role="tab" id="sessionsTab" aria-selected="false" aria-controls="sessionsPanel" tabindex="-1">全部会话产物</button>
+    </div>
+  </div>
+  <div class="modal-body" role="tabpanel" aria-labelledby="directoryTab" id="directoryPanel">
+    <form id="artifactForm" autocomplete="off">
+      <fieldset>
+        <div class="audit-line">
+          <label class="audit-path">本地文件夹<input name="directory" type="text" class="input" placeholder="输入项目输出或草稿目录的完整路径" required autofocus></label>
+          <label>至少<input name="age" type="number" class="input" min="0" step="1" value="7" required>天前</label>
+          <button type="submit" class="btn btn-primary">扫描</button>
+        </div>
+        <div class="audit-line">
+          <label><input type="checkbox" name="kind" value="old_version" checked>同族旧版</label>
+          <label><input type="checkbox" name="kind" value="backup" checked>备份残留</label>
+          <label><input type="checkbox" name="kind" value="intermediate" checked>中间产物</label>
+        </div>
+      </fieldset>
+    </form>
+    <div class="preview" id="artifactStatus" role="status">只读扫描。请核对替代版本和文件用途，整目录回收将包含其全部内容。</div>
+    <div class="audit-results" hidden>
+      <table aria-label="产物审计候选项">
+        <thead><tr>
+          <th><label><input id="artifactAll" type="checkbox">全选</label></th>
+          <th>文件 / 目录</th><th>分类</th><th>替代版本 / 原因</th><th>修改时间</th><th>体积</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+  <div class="modal-body" role="tabpanel" aria-labelledby="sessionsTab" id="sessionsPanel" hidden>
+    <div class="audit-line">
+      <label>工具<select id="sessionTool" class="input"><option value="">全部工具</option></select></label>
+      <label>排序<select id="sessionOrder" class="input">
+        <option value="intermediate_bytes">中间产物 ↓</option>
+        <option value="total_bytes">总占用 ↓</option>
+      </select></label>
+      <button class="btn" id="sessionRefresh">刷新列表</button>
+      <span class="muted tabular" id="sessionCount"></span>
+    </div>
+    <div class="audit-line session-consent">
+      <div><strong id="sessionScope"></strong> · 本次只读抽样解析本地聊天记录（含其他会话），自动脱敏常见密钥和密码。授权不等于同意清理。</div>
+      <button class="btn" id="sessionReview" disabled>授权并 Review 聊天记录</button>
+    </div>
+    <div id="sessionStatus" role="status"></div>
+    <fieldset id="sessionList" aria-label="会话列表"></fieldset>
+  </div>
+  <div class="modal-footer">
+    <span id="artifactSelection" class="tabular" role="status">未选择</span>
+    <span id="sessionSelection" class="tabular" role="status" hidden></span>
+    <button class="btn" data-x>关闭</button>
+    <button class="btn btn-primary" id="artifactReview" disabled>核对所选项</button>
+    <button class="btn btn-primary" id="sessionClean" hidden disabled>仅回收所选中间产物</button>
+  </div>
+</template>
+
 <div class="tip" id="tip" hidden></div>
-<div class="toast-host" id="toasts"></div>
+<div class="toast-host" id="toasts" role="status"></div>
 <script src="/assets/app.js"></script>
 </body>
 </html>

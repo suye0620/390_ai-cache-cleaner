@@ -1,4 +1,6 @@
-"""AI 缓存清理：识别 AI 编程工具在本机留下的缓存、日志、会话和模型文件，并按优先级给出清理建议。"""
+"""Prune · AI 空间修剪：识别本地缓存、日志、会话与模型，按优先级给出清理建议。"""
 
-__version__ = "1.0.0"
-APP_NAME = "AI 缓存清理"
+__version__ = "2.0.0"
+APP_NAME = "Prune"
+APP_TITLE = f"{APP_NAME} — AI 空间修剪"
+REPORT_TITLE = f"{APP_NAME} · AI 空间扫描报告"

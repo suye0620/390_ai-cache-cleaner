@@ -30,24 +30,17 @@ class Cleaner:
             res = fsutil.Result()
             blocked = 0
             try:
-                trees, files, prune = engine.plan(rule, max(age, 0))
-                targets = []
-                for p, size in trees + files:
-                    if engine.is_safe_target(p):
-                        targets.append((p, size))
-                    else:
-                        blocked += 1
+                trees, files, prune, blocked = engine.safe_plan(rule, max(age, 0))
                 if mode == "delete":
-                    tree_set = {p for p, _ in trees}
-                    for p, size in targets:
-                        if p in tree_set:
-                            fsutil.delete_tree(p, res)
-                        else:
-                            fsutil.delete_file(p, size, res)
+                    for p, _ in trees:
+                        fsutil.delete_tree(p, res)
+                    for p, size in files:
+                        fsutil.delete_file(p, size, res)
                 else:
-                    fsutil.recycle(targets, res)
+                    fsutil.recycle(trees + files, res)
                 for root in prune:
-                    fsutil.prune_empty_dirs(root)
+                    if engine.is_safe_target(root):
+                        fsutil.prune_empty_dirs(root, preserve=lambda p: engine.is_protected(rule, p))
             except Exception as exc:  # 单项失败不影响其他项
                 res.error(rule.name, exc)
             report.append({"id": rule.id, "name": rule.name, "freed": res.freed, "removed": res.removed,
