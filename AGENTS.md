@@ -1,6 +1,6 @@
-# AI 缓存清理：仓库协作约定
+# Prune · AI 空间修剪：仓库协作约定
 
-适用于 Codex、Claude Code、Cursor 和 Antigravity。核心、CLI、HTTP 和 MCP 保持 Python 3.10+ 标准库实现；桌面窗口的 `pywebview` 为可选项。
+适用于 Codex、Claude Code、Cursor 和 Antigravity。Prune 的核心、CLI、HTTP 和 MCP 保持 Python 3.10+ 标准库实现；桌面窗口的 `pywebview` 为可选项。保留包名 `aicleaner`、`AICLEAN_*` 环境变量、MCP 工具名和 Skill 路径。
 
 ## 代码入口
 
@@ -30,7 +30,7 @@
 
 ## 验证
 
-测试用 `tempfile.TemporaryDirectory` 和 `AICLEAN_FAKE_ROOT` 隔离。禁止在真实用户目录试清理；不要重建、修改或提交根目录 `demo_home/`。不要运行会重建它的 `tools/make_demo.py`。
+测试用 `tempfile.TemporaryDirectory` 和 `AICLEAN_FAKE_ROOT` 隔离。需要演示时用 `python3 tools/preview.py` 启动临时环境。禁止在真实用户目录试清理；不要重建、修改或提交根目录 `demo_home/`。不要运行会重建它的 `tools/make_demo.py`。
 
 ```sh
 python3 -W default -m unittest discover -s tests -v

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="260" viewBox="0 0 1200 260" role="img" aria-labelledby="name description">
+  <title id="name">PRUNE · AI 空间修剪</title>
+  <desc id="description">三层磁盘方格向右上方逐渐疏开，呼应左侧的九格标志。</desc>
+  <defs>
+    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path fill="#63758b" d="M5 5h1.5v1.5H5z"/>
+    </pattern>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+      <path d="M-1 1l2-2M0 5l5-5M4 6l2-2" stroke="#496681" stroke-width=".8"/>
+    </pattern>
+    <path id="plate" d="M-112 0 0-42 112 0 0 42Z"/>
+    <path id="rim" d="M-112 0v6L0 48 112 6V0M0 42v6"/>
+    <path id="cell" d="M-24 0 0-9 24 0 0 9Z"/>
+    <path id="tick" d="M0 0v12m10-12v5m10-5v5m10-5v5m10-5v5"/>
+  </defs>
+
+  <rect width="1200" height="260" fill="#0d1117"/>
+  <g fill="none" stroke="#303b48">
+    <rect x="12.5" y="12.5" width="1175" height="235"/>
+    <path d="M64 189.5h1072"/>
+    <path stroke="#63758b" d="M4 12.5h17M12.5 4v17M1179 12.5h17M1187.5 4v17M4 247.5h17M12.5 239v17M1179 247.5h17M1187.5 239v17"/>
+  </g>
+
+  <!-- Three-by-three mark and geometric lettering, independent of installed fonts. -->
+  <g transform="translate(64 62) scale(2)" fill="#55acf6">
+    <path d="M0 0h6v6H0zM0 8h6v6H0zM8 8h6v6H8zM0 16h6v6H0zM8 16h6v6H8zM16 16h6v6h-6z"/>
+    <path opacity=".74" d="M9 1h4v4H9zM17 9h4v4h-4z"/>
+    <path opacity=".52" d="M18 2h2v2h-2z"/>
+  </g>
+  <g transform="translate(134 62)" fill="#edf2f7" fill-rule="evenodd" aria-label="PRUNE">
+    <path d="M0 0h18c10 0 16 6 16 15s-6 15-16 15H7v14H0zm7 6.5v17h10.5c6 0 9.5-3 9.5-8.5s-3.5-8.5-9.5-8.5z"/>
+    <path d="M50 0h18c10 0 16 5 16 14 0 7-4 12-10 13.5L86 44h-8.6L66.5 29H57v15h-7zm7 6.5v16h11c5.5 0 9-3 9-8s-3.5-8-9-8z"/>
+    <path d="M101 0h7v26c0 8 4 12 11 12s11-4 11-12V0h7v26c0 12-7 19-18 19s-18-7-18-19z"/>
+    <path d="M156 44V0h6.5L187 32V0h7v44h-6.5L163 12v32z"/>
+    <path d="M214 0h31v6.5h-24v12h21V25h-21v12.5h24V44h-31z"/>
+  </g>
+  <path stroke="#303b48" d="M410.5 68v32"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <text x="436" y="90" fill="#96a6b8" font-size="17" letter-spacing=".6">v2.0 · AI 空间修剪</text>
+    <text x="64" y="223" fill="#96a6b8" font-size="15" letter-spacing="1.25" xml:space="preserve">ZERO DEPS  ·  WIN / MAC / LINUX  ·  LOCAL-FIRST  ·  CLI / WEB / MCP</text>
+  </g>
+  <text x="63" y="153" fill="#c2cbd5" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="20" letter-spacing=".35">看清 AI 编程工具占用的每一寸空间，安全修剪缓存、旧版产物与冗余会话。</text>
+
+  <!-- Exploded view: etched base, wireframe, pruned blocks. -->
+  <rect x="782" y="34" width="354" height="144" fill="url(#dots)" opacity=".42"/>
+  <g transform="translate(960 82)" stroke="#496681" fill="none" stroke-linejoin="round">
+    <path d="M-112-23v93M112-23v93M0 43v56M-148 0h296M-148 24h296M-148 48h296" stroke-dasharray="2 5" opacity=".55"/>
+    <g transform="translate(0 48)">
+      <use href="#plate" fill="#0d1117"/>
+      <use href="#plate" fill="url(#hatch)" fill-opacity=".52"/>
+      <use href="#rim"/>
+    </g>
+    <g transform="translate(0 24)">
+      <use href="#plate" fill="#0d1117"/>
+      <path d="m-84-10.5 112 42m-84-52.5 112 42m-84-52.5 112 42M84-10.5l-112 42m84-52.5-112 42m84-52.5-112 42" opacity=".55"/>
+      <use href="#rim"/>
+    </g>
+    <use href="#plate" fill="#0d1117" stroke-dasharray="3 4"/>
+    <g fill="#55acf6" stroke="#55acf6" fill-opacity=".17" stroke-opacity=".67">
+      <use href="#cell" x="-84"/>
+      <use href="#cell" x="-56" y="-10.5"/>
+      <use href="#cell" x="-56" y="10.5"/>
+      <use href="#cell" x="-28" y="-21"/>
+      <use href="#cell" x="-28"/>
+      <use href="#cell" x="-28" y="21"/>
+      <use href="#cell" y="10.5"/>
+      <use href="#cell" y="31.5"/>
+      <use href="#cell" x="28" y="21"/>
+      <use href="#cell" transform="translate(0 -31.5) scale(.8)"/>
+      <use href="#cell" transform="translate(0 -10.5) scale(.78)"/>
+      <use href="#cell" transform="translate(28 0) scale(.76)"/>
+      <use href="#cell" transform="translate(56 10.5) scale(.67)"/>
+      <g fill-opacity=".52" stroke="none">
+        <use href="#cell" transform="translate(29 -25) scale(.62)"/>
+        <use href="#cell" transform="translate(61 -15) scale(.5)"/>
+        <use href="#cell" transform="translate(89 -6) scale(.35)"/>
+        <use href="#cell" transform="translate(61 -37) scale(.26)"/>
+        <use href="#cell" transform="translate(85 -25) scale(.15)"/>
+      </g>
+    </g>
+    <path d="M-150 0h8m-8 24h8m-8 24h8M142 0h8m-8 24h8m-8 24h8"/>
+  </g>
+  <g transform="translate(885.5 211)" stroke="#63758b">
+    <use href="#tick"/><use href="#tick" x="50"/><use href="#tick" x="100"/><use href="#tick" x="150"/><use href="#tick" x="200"/>
+    <path d="M250 0v12"/>
+  </g>
+</svg>
