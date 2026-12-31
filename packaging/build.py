@@ -65,8 +65,8 @@ def build_native(target, dist, work):
         # PyInstaller's PYZ is not usable by the plugin's external python3.
         "--add-data", f"{ROOT / 'aicleaner/*.py'}{os.pathsep}aicleaner",
     ]
-    for name in PLUGIN_FILES:
-        options += ["--add-data", f"{ROOT / name}{os.pathsep}{Path(name).parent}"]
+    for asset in PLUGIN_FILES:
+        options += ["--add-data", f"{ROOT / asset}{os.pathsep}{Path(asset).parent}"]
     if target == "macos":
         options += ["--onedir", "--windowed", "--osx-bundle-identifier", "io.github.yoyowu98.prune"]
         if icon := mac_icon(work):

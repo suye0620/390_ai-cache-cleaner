@@ -534,7 +534,7 @@ function render(data) {
 }
 // Each refresh owns its responses and timers. Stopping drops the in-flight
 // result and prevents the next call, without pretending to interrupt host I/O.
-let active, filters = {fast:true, limit:30};
+let active, hideProgress, filters = {fast:true, limit:30};
 function size(n) {
   let i = 0;
   while (n >= 1024 && i < 4) { n /= 1024; i++; }
@@ -608,6 +608,7 @@ function cached(job, data) {
   showScopes(data);
 }
 async function refresh(data = {}) {
+  clearTimeout(hideProgress);
   stopScan();
   filters = data.filters || filters;
   // A filtered scan_ai_caches result must not widen its scope on refresh.
@@ -683,6 +684,8 @@ async function refresh(data = {}) {
     const label = count ? tr(count + ' 项需复核', count + ' need review') : tr('扫描完成', 'Scan complete');
     $('step').textContent = label + ' · ' + job.done + ' / ' + job.total + ' · ' + size(job.bytes);
     status(tr('只读', 'Read only'));
+    // Let the bar reach 100% before hiding it; per-tool issues stay visible.
+    hideProgress = setTimeout(() => { $('progress').hidden = true; }, 800);
   } catch (e) {
     if (job !== active) return;
     $('step').textContent = tr('扫描未完成，可重新扫描', 'Scan incomplete. Rescan to retry.');

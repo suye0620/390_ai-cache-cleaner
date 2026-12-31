@@ -2,9 +2,11 @@
 import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
+import tarfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -205,6 +207,18 @@ class TestDistribution(FakeHome):
         })
         self.assertEqual(project["scripts"], {"prune": "aicleaner.cli:main", "prune-mcp": "aicleaner.cli:main_mcp",
                                               "prune-demo": "aicleaner.cli:main_demo"})
+
+    def test_linux_archive_includes_executable_after_plugin_data(self):
+        build = runpy.run_path(str(PROJECT / "packaging/build.py"))
+        dist = Path(self.root)
+        (dist / "prune").write_bytes(b"executable")
+        with patch("subprocess.run") as freeze:
+            build["build_native"]("linux", dist, dist)
+        args = freeze.call_args.args[0]
+        self.assertEqual(args[args.index("--name") + 1], "prune")
+        with tarfile.open(next(dist.glob("Prune-linux-*.tar.gz"))) as archive:
+            with archive.extractfile("prune") as exe:
+                self.assertEqual(exe.read(), b"executable")
 
     def test_workflows_and_installers(self):
         workflows = PROJECT / ".github/workflows"

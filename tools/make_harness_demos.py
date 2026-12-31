@@ -237,6 +237,7 @@ RENDER = r"""
           await tile.waitFor();
           await shot(scene,750);
           await page.screenshot({path:`${cfg.work}/map.png`});
+          await ui.locator('#progress').waitFor({state:'hidden'});
           const {x,y,width,height}=await tile.boundingBox();
           const target=[x+width*.65,y+height*.7];
           await move(scene,[790,95],target,15);
