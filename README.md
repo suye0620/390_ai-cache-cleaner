@@ -1,93 +1,113 @@
-# AI 缓存清理
+# AI 缓存清理 2.0
 
-重度使用 Claude Code、Codex、Cursor 这类 AI 编程工具后，C 盘会慢慢堆满会话记录、浏览器缓存、旧版本程序、MCP 依赖包和本地模型。这个工具会找出这些数据，按优先级告诉你哪些可以放心删、哪些要谨慎，然后用方块图把占用情况画出来。
+找出 Claude Code、Codex、Cursor 等工具留下的缓存、日志、会话和模型。方块图显示总占用，清理预览列出按当前规则和时间条件实际命中的文件或目录。扫描与清理都在本机进行。
 
-- **方块图**：方块越大占用越多，按工具分组；颜色可以切换为「优先级 / 工具 / 类型」，大小可以切换为「总占用 / 可清理」。点击分组标题放大查看单个工具。
-- **优先级**：
-  - 🟢 **安全清理**：纯缓存，删除后会自动重新生成（浏览器缓存、npx/uv 包缓存、旧版运行环境等）
-  - 🟡 **建议清理**：旧日志、旧版本程序、临时文件、编辑快照
-  - 🟠 **谨慎清理**：会话历史、本地模型、Cowork 虚拟机镜像，删除后找不回或要重新下载
-  - ⚪ **建议保留**：配置、登录信息、数据库、记忆，本工具不会清理
-  - 🟣 **未识别**：名字像 AI 工具、但不在内置规则里的大目录，只展示不清理
-- **按时间清理**：会话记录、日志等可以选「只清理 30 天前没再用过的内容」，详情里有各时间段的占用柱状图。
-- **安全**：默认移到回收站；不跟随符号链接和目录联接；配置、密钥类文件名一律跳过；只删除规则允许的路径；检测到对应软件正在运行时会提醒先退出。
+## 运行
 
-## 使用
+支持 **Windows、macOS 和 Linux**。从源码运行需要 Python 3.10+，扫描、命令行和浏览器界面只用 Python 标准库。直接启动时，装有 `pywebview` 就打开桌面窗口，否则使用默认浏览器；加 `--browser` 可直接使用浏览器。
 
-到 [Releases](https://github.com/Liyucheng1997/ai-cache-cleaner/releases/latest) 下载 `AICacheCleaner-*-win-x64.exe`，双击运行即可（Windows 10/11，无需安装 Python）。未签名程序首次运行时 SmartScreen 可能提示，选择「仍要运行」。
+**Windows**（PowerShell 或命令提示符）：
 
-从源码运行（需要 Python 3.10+）：
-
-```bash
+```powershell
 python app.py
-```
-
-或双击 `启动.bat`。其他参数：
-
-```bash
-python app.py --browser
-```
-
-```bash
 python app.py --report
 ```
 
-`--browser` 用默认浏览器打开界面；`--report` 只在终端输出扫描报告，不启动界面，也不会删除任何东西。
+也可以双击 `启动.bat`（缺少 `pywebview` 时会尝试联网安装），或从 [Releases](https://github.com/Liyucheng1997/ai-cache-cleaner/releases/latest) 下载 Windows 可执行文件。
+
+**macOS / Linux**（终端）：
+
+```sh
+python3 app.py
+python3 app.py --browser
+python3 app.py --report
+```
+
+| 平台 | 常用识别位置 | 默认移除方式 | 进程检测 / 打开位置 |
+| --- | --- | --- | --- |
+| Windows | 用户目录、AppData、应用沙盒 | 系统回收站 | `tasklist` / 资源管理器 |
+| macOS | 用户目录、`~/Library` 下的 Application Support、Caches、Logs | 废纸篓（`~/.Trash`） | `ps`（含应用包名）/ Finder |
+| Linux | 用户目录、XDG 配置和缓存等目录 | FreeDesktop 回收站（含 `.trashinfo`） | `ps` / `xdg-open` |
+
+## 从扫描到清理
+
+1. **定位占用。** 方块越大，占用越多。可按总占用或可清理量比较，点击分组标题放大某个工具。悬停方块或右侧列表时，另一侧同步高亮。
+2. **缩小范围。** 按 `/` 搜索工具、规则、分类、描述或路径，结果实时更新。切换「按优先级 / 按工具 / 按类型」后点击图例筛选，也可以只看可清理项。筛选不会自动取消已勾选的项目，清理前留意「含筛选外」提示。
+3. **核对明细。** 点击项目查看清理影响、最大的 10 项和所在位置。超过 6 个位置时可展开，路径可复制或打开。支持时间筛选的项目可调整天数；「预览待清理明细」按执行时的规则重新计算数量、体积和拦截数，并列出最大的样例。切换深浅主题会保留预览。
+4. **确认操作。** 首次扫描默认勾选可清理的 1 级项目。若提示软件正在运行，先退出对应程序，再点「重新检测」。确认框会汇总所选项的预览。执行时会重新检查文件，实际结果可能因文件变化或占用而不同。
+5. **导出报告。** 「导出」可保存完整扫描结果：Markdown 表格列出可读体积、字节数和路径，JSON 保留结构化数据。报告可能包含本机用户名和项目路径，分享前请检查。
+
+| 优先级 | 典型内容 | 清理影响 |
+| --- | --- | --- |
+| 1 安全清理 | 浏览器缓存、包缓存、部分日志 | 缓存可再生成，可能需要重新下载 |
+| 2 建议清理 | 旧版本、编辑快照、部分归档会话 | 可能失去历史版本或回退能力 |
+| 3 谨慎清理 | 会话、工作树、模型、虚拟机镜像 | 可能丢失记录和未合并修改，或需要重新下载 |
+| 4 建议保留 | 配置、登录信息、记忆、规则未覆盖的其他数据 | 只展示 |
+| 5 未识别 | 名称疑似与 AI 相关、尚无规则的大目录 | 只展示 |
+
+默认移到回收站或废纸篓，**清空后才释放磁盘空间**。回收失败会报告错误，不自动改为永久删除。清理不跟随符号链接或目录联接；末级链接只移除链接本身。逐文件清理跳过受保护的文件名和目录，Codex 还保护数据库和记忆等内容。整项清理会移除整个匹配项，请先检查范围。
+
+## 先试用演示目录
+
+`tools/make_demo.py` 每次都会**重建项目下的 `demo_home`**，请勿在其中存放自己的文件。默认生成 Windows 布局，与 `--fake-root` 的默认路径布局一致。以下命令在 Windows 上把 `python3` 换成 `python` 即可。
+
+```sh
+python3 tools/make_demo.py
+python3 app.py --fake-root demo_home --browser
+```
+
+`--platform` 可选 `windows`、`macos`、`linux`。模拟非默认布局时，启动程序也要指定相同的 `AICLEAN_FAKE_PLATFORM`。例如在 macOS / Linux 终端：
+
+```sh
+python3 tools/make_demo.py --platform macos
+AICLEAN_FAKE_PLATFORM=macos python3 app.py --fake-root demo_home --report
+```
+
+在演示模式下，用户数据位于 `demo_home/home`，回收的文件保存在 `demo_home/Trash`。可用 Cherry Studio 的浏览器缓存试验位置折叠，用 Codex 的两类快照比较时间筛选。
+
+## 命令行
+
+`--report` 只打印扫描报告，`--json` 单独使用时输出 JSON 报告。`--tool` 使用工具标识，可重复指定；`--priority` 只匹配指定级别。下面的例子使用默认 Windows 演示布局，去掉 `--fake-root demo_home` 才会操作当前用户目录。
+
+```sh
+python3 tools/make_demo.py
+python3 app.py --fake-root demo_home --json --tool codex --tool cursor --priority 1
+python3 app.py --fake-root demo_home --clean --dry-run --json
+python3 app.py --fake-root demo_home --clean --tool codex --priority 1 --age 30
+python3 app.py --fake-root demo_home --clean --tool codex --priority 1 --age 30 --yes --mode recycle
+```
+
+- `--clean` 默认为只读预览（`--dry-run`），只选 1 级，沿用各规则的默认天数。`--age DAYS` 仅覆盖支持时间筛选的规则，`0` 表示不限时间。4、5 级不能清理。
+- 只有 `--yes` 才会实际执行。默认 `--mode recycle`，`--mode delete` 会永久删除，无法撤销。自动化任务应先核对预览，保持两次调用的筛选条件一致。
+- 执行成功返回 `0`，有失败或被拦截的项目返回 `1`，参数错误返回 `2`。预览和执行均可配合 `--json` 使用。
 
 ## 能识别的工具
 
 | 工具 | 主要内容 |
 | --- | --- |
-| Claude Code | 会话记录（projects）、文件编辑快照、调试日志、Shell 快照、MCP 日志、旧版本程序、临时草稿区 |
-| Claude 桌面版 | 浏览器缓存、日志、内置 Claude Code 旧版本、Cowork 虚拟机镜像、MSIX 沙盒内工具缓存 |
-| Codex | 会话记录（含 .jsonl.zst）、已归档会话、日志、临时文件、旧版运行环境、生成的图片、工作树、桌面版缓存 |
-| Cursor / Windsurf / Trae / Kiro / Qoder / Antigravity / VS Code | 编辑器缓存、日志、工作区存储、本地文件历史、扩展旧版本、Cline / Roo Code / Kilo Code 任务与检查点 |
-| Gemini CLI、Copilot CLI、OpenCode、Continue、Aider、Qwen Code | 会话、检查点、日志、缓存 |
-| Ollama、LM Studio、Hugging Face、PyTorch、ModelScope 等 | 本地模型、更新安装包、编译缓存 |
-| MCP / 依赖缓存 | npx 临时包、npm / uv / pip / pnpm / bun 缓存、Playwright / Puppeteer 旧版浏览器、conda 安装包 |
+| Claude Code / Claude 桌面版 | 会话、文件与 Shell 快照、调试和 MCP 日志、旧版本、浏览器缓存、Cowork 镜像、Windows 沙盒缓存 |
+| Codex / ChatGPT 桌面版 | Codex 会话与归档、`shell_snapshots`、`turn-diff-snapshots`、日志、旧运行环境、图片和工作树；桌面版浏览器缓存 |
+| Cursor / Windsurf / Trae / Kiro / Qoder / Antigravity / VS Code | 编辑器缓存、日志、文件历史、工作区、扩展旧版本、Cline / Roo Code / Kilo Code 任务和检查点 |
+| Zed / Cherry Studio / Chatbox | Zed 编辑器缓存、桌面应用浏览器缓存及日志 |
+| Gemini CLI / Copilot CLI / OpenCode / Continue / Aider / Qwen Code | 会话、检查点、代码索引、日志或缓存 |
+| Ollama / LM Studio / Hugging Face / PyTorch / ModelScope | 本地模型、数据集、运行日志、安装包或编译缓存 |
+| Triton / vLLM / MLX | 本地推理与编译缓存 |
+| MCP 与开发依赖 | npx、npm、uv、pip、pnpm、bun、conda 安装包、Playwright / Puppeteer 旧版浏览器；含 macOS 的 `~/Library/Caches` 和 Linux 的 XDG 缓存路径 |
 
-每个工具根目录里没被规则覆盖的部分，会显示为灰色的「其他数据（建议保留）」，方便你看清到底是什么在占空间。
+## 开发与测试
 
-## 添加或修改规则
+规则在 [aicleaner/rules.py](aicleaner/rules.py)。`contents` 保留目录、清理其中的匹配项；`whole` 移除整个匹配项；`files` 按文件名筛选；`old_versions` 按名称分组保留最新版本。同一版本号优先保留稳定版。
 
-规则都在 [aicleaner/rules.py](aicleaner/rules.py)。每条规则写明路径、所属工具、类型、优先级和清理方式（`contents` 清空目录内容 / `whole` 删除匹配项 / `files` 按文件名删除 / `old_versions` 只保留最新版本），以及是否按时间筛选。改完运行测试：
+测试只需 Python 标准库，使用临时目录和 `AICLEAN_FAKE_ROOT`，模拟三种平台布局。HTTP 集成测试在 `127.0.0.1` 临时端口运行，不需要外网。
 
-```bash
+```powershell
+# Windows
 python -m unittest discover -s tests -v
 ```
 
-测试在临时的假用户目录里进行，其中一项会检查所有规则之间没有路径重叠（避免重复统计）。
-
-想安全地试用清理功能，可以生成一个演示目录：
-
-```bash
-python tools/make_demo.py
+```sh
+# macOS / Linux
+python3 -m unittest discover -s tests -v
 ```
 
-```bash
-python app.py --fake-root demo_home
-```
-
-## 打包
-
-```bash
-build.bat
-```
-
-生成 `dist\AICacheCleaner.exe`（PyInstaller 单文件，界面使用 pywebview + 系统自带的 WebView2）。
-
-## 结构
-
-```
-app.py               启动入口
-aicleaner/
-  rules.py           工具与规则定义
-  engine.py          规则展开、扫描统计、清理计划、安全检查
-  scanner.py         并行扫描、其他数据统计、未识别目录发现、进程检测
-  cleaner.py         执行清理（回收站 / 永久删除）
-  fsutil.py          目录遍历、删除、回收站（不跟随链接）
-  server.py          本地 HTTP 服务（仅 127.0.0.1，随机令牌校验）
-web/                 界面（原生 HTML/CSS/JS，无外部依赖）
-tests/               单元测试
-tools/make_demo.py   生成演示目录
-```
+修改前端后可用 `node --check web/app.js` 检查语法。Windows 下运行 `build.bat` 可用 PyInstaller 打包为 `dist\AICacheCleaner.exe`。
