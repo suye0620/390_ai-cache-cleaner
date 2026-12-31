@@ -396,6 +396,7 @@ class TestMCP(AgentHome):
         self.assertCountEqual([t["name"] for t in tools], [
             "scan_ai_caches", "inspect_cache_rule", "plan_cache_clean", "apply_cache_clean",
             "check_running_ai_tools", "scan_stale_artifacts", "plan_artifact_clean",
+            "list_all_sessions", "review_session_transcripts", "plan_session_clean",
         ])
         for t in tools:
             self.assertEqual(t["annotations"]["destructiveHint"], t["name"] == "apply_cache_clean")

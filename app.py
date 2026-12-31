@@ -5,6 +5,7 @@
     python app.py --report   只在终端输出扫描报告，不启动界面
     python app.py --clean --tool cursor  预览 Cursor 的安全清理项
     python app.py --artifacts ./output  只读检查指定目录中的旧版、备份与中间产物
+    python app.py --sessions  列出跨工具会话与产物，不读聊天正文
     python app.py --serve --port 8765   只启动本地服务（开发调试用）
 """
 import argparse
@@ -117,6 +118,54 @@ def audit_artifacts(args):
     return _output(result, args.format)
 
 
+def audit_sessions(args):
+    from aicleaner import sessions
+
+    if args.save_plan:
+        try:
+            plan = sessions.create_session_plan(args.session_key, scope=args.scope or "intermediates",
+                                                mode=args.mode, current_session=args.current_session)
+        except PermissionError as exc:
+            denied = sessions.permission_response(exc)
+            if args.format in ("agent", "json"):
+                _json(denied)
+            else:
+                print(denied["grant_hint"])
+            return 3
+        return _output(plan, args.format)
+    filters = dict(tools=args.tool, min_age_days=args.age or 0, min_size=args.min_size,
+                   current_session=args.current_session, limit=args.limit)
+    if args.review:
+        result = sessions.review_sessions(session_keys=args.session_key,
+                                          consent_read_transcripts=args.read_transcripts, **filters)
+    else:
+        result = sessions.list_sessions(**filters)
+    _output(result, args.format)
+    return 3 if result.get("status") == "consent_required" else 0
+
+
+def _session_options(ap, a):
+    if not a.sessions:
+        if a.review or a.read_transcripts or a.session_key or a.scope or a.current_session is not None:
+            ap.error("会话选项需配合 --sessions 使用")
+        return
+    if a.priority or a.rule or a.exclude_rule or a.exclude_tool or a.fast or a.verbose:
+        ap.error("会话审计不接受缓存规则筛选、--fast 或 --verbose")
+    if a.current_session is not None and not a.current_session.strip():
+        ap.error("--current-session 不能为空")
+    if any(not key.strip() for key in a.session_key or ()):
+        ap.error("--session-key 不能为空")
+    if a.read_transcripts and not a.review:
+        ap.error("--read-transcripts 仅用于 --sessions --review")
+    if a.save_plan:
+        if a.review or not a.session_key:
+            ap.error("会话计划必须用 --session-key 指定目标，不能同时 --review")
+        if a.tool or a.age is not None or a.min_size is not None or a.limit is not None:
+            ap.error("会话计划只接受明确的会话键，不能附加筛选或数量限制")
+    elif a.scope or a.mode or (a.session_key and not a.review):
+        ap.error("仅会话计划接受 --scope 和 --mode；--session-key 需配合 --review 或 --save-plan")
+
+
 def _parse(ap):
     from aicleaner import agent, artifacts
 
@@ -130,6 +179,7 @@ def _parse(ap):
     action.add_argument("--describe", action="store_true", help="输出 Agent 接口清单")
     action.add_argument("--inspect", metavar="RULE_ID", help="检视单条规则及精确预览")
     action.add_argument("--artifacts", metavar="DIR", help="只读审计指定目录的旧版、备份与中间产物")
+    action.add_argument("--sessions", action="store_true", help="列出跨工具会话与产物，不读聊天正文")
     action.add_argument("--apply", metavar="PLAN_ID", help="执行已确认计划")
     action.add_argument("--mcp", action="store_true", help="启动 MCP stdio 服务")
     ap.add_argument("--json", action="store_true", help="输出 JSON，单独使用时输出扫描报告")
@@ -141,8 +191,13 @@ def _parse(ap):
     ap.add_argument("--exclude-tool", action="append", metavar="KEY", help="排除工具，可重复")
     ap.add_argument("--kind", action="append", choices=tuple(artifacts.KINDS), help="指定产物类型，可重复")
     ap.add_argument("--select", action="append", metavar="REL_PATH", help="按扫描返回的相对路径精选产物，可重复")
+    ap.add_argument("--review", action="store_true", help="评估会话重要性，跨会话读取须先获授权")
+    ap.add_argument("--read-transcripts", action="store_true", help="明确授权本次 Review 只读解析聊天记录并脱敏")
+    ap.add_argument("--session-key", action="append", metavar="KEY", help="指定 Review 或计划的会话键，可重复")
+    ap.add_argument("--current-session", metavar="ID", help="本会话真实 ID，默认取 AICLEAN_CURRENT_SESSION")
+    ap.add_argument("--scope", choices=("intermediates", "all"), help="会话计划默认仅中间产物，all 还包含聊天记录")
     ap.add_argument("--min-size", help="按总占用筛选，如 500KB、10MB、1GB 或字节数")
-    ap.add_argument("--limit", type=int, help="扫描展示上限，Agent 默认 20，产物审计默认 30，0 不限")
+    ap.add_argument("--limit", type=int, help="上限：Agent 默认 20，产物和会话默认 30，Review 默认 15，0 不限")
     ap.add_argument("--fast", action="store_true", help="跳过未识别目录")
     ap.add_argument("--verbose", action="store_true", help="Agent 扫描展示更多样本和路径")
     confirm = ap.add_mutually_exclusive_group()
@@ -152,7 +207,7 @@ def _parse(ap):
     ap.add_argument("--confirm", metavar="TOKEN", help="确认执行 --apply 指定的计划")
     ap.add_argument("--allow-running", action="store_true", help="用户单独授权后允许软件运行时执行计划")
     ap.add_argument("--mode", choices=("recycle", "delete"), help="回收或永久删除，默认回收")
-    ap.add_argument("--age", type=int, metavar="DAYS", help="覆盖规则或产物审计的天数阈值（产物默认 7）")
+    ap.add_argument("--age", type=int, metavar="DAYS", help="天数阈值（目录产物默认 7，会话默认 0）")
     a = ap.parse_args()
     if a.port is not None and not 0 <= a.port <= 65535:
         ap.error("--port 必须在 0 到 65535 之间")
@@ -161,14 +216,15 @@ def _parse(ap):
             ap.error("--fake-root 不能为空")
         os.environ["AICLEAN_FAKE_ROOT"] = os.path.abspath(a.fake_root)
     audit = a.artifacts is not None
+    _session_options(ap, a)
     if (a.kind or a.select) and not audit:
         ap.error("--kind、--select 仅用于 --artifacts")
-    if a.age is not None and not (a.clean or a.inspect is not None or audit):
-        ap.error("--age 需配合 --clean、--inspect 或 --artifacts 使用")
+    if a.age is not None and not (a.clean or a.inspect is not None or audit or a.sessions):
+        ap.error("--age 需配合 --clean、--inspect、--artifacts 或 --sessions 使用")
     if not a.clean and (a.yes or a.dry_run):
         ap.error("--yes、--dry-run 仅用于 --clean")
-    if not (a.clean or audit) and (a.save_plan or a.mode):
-        ap.error("--save-plan、--mode 需配合 --clean 或 --artifacts 使用")
+    if not (a.clean or audit or a.sessions) and (a.save_plan or a.mode):
+        ap.error("--save-plan、--mode 需配合 --clean、--artifacts 或 --sessions 使用")
     if audit and a.mode and not a.save_plan:
         ap.error("产物审计仅在 --save-plan 时指定 --mode")
     if a.yes and a.save_plan:
@@ -181,7 +237,7 @@ def _parse(ap):
     if a.json and a.format not in ("agent", "agent-md"):
         a.format = "json"
     a.format = a.format or "text"
-    special = a.mcp or a.describe or a.apply is not None or a.inspect is not None or audit
+    special = a.mcp or a.describe or a.apply is not None or a.inspect is not None or audit or a.sessions
     a.report = a.report or bool(explicit and not special and not a.clean)
     if (a.browser or a.serve or a.port is not None) and (special or a.report or a.clean):
         ap.error("界面或端口选项不能与扫描、清理或协议命令一起使用")
@@ -192,15 +248,15 @@ def _parse(ap):
             ap.error("产物审计不接受缓存规则筛选、--fast 或 --verbose")
         if a.save_plan and a.limit:
             ap.error("产物计划须完整列出目标，--limit 仅限制扫描展示；请用 --select 精选目标")
-    elif not (a.clean or a.report) and (any(filters.values()) or a.fast or a.min_size is not None):
+    elif not (a.clean or a.report or a.sessions) and (any(filters.values()) or a.fast or a.min_size is not None):
         ap.error("筛选参数需配合 --report、--format、--json 或 --clean 使用")
-    if not audit and (a.limit is not None or a.verbose):
+    if not (audit or a.sessions) and (a.limit is not None or a.verbose):
         if a.format not in ("agent", "agent-md") or not (a.report or (a.clean and not a.yes)):
             ap.error("--limit、--verbose 仅用于 Agent 扫描或预览视图，不限制实际执行范围")
     if a.limit is not None and a.limit < 0:
         ap.error("--limit 必须是非负整数")
     if a.limit is None:
-        a.limit = 30 if audit else 20
+        a.limit = 15 if a.review else 30 if audit or a.sessions else 20
     a.min_size = agent.parse_size(a.min_size if a.min_size is not None else 0)
     a.mode = a.mode or "recycle"
     return a, filters
@@ -234,6 +290,8 @@ def main():
             return _output(agent.inspect_rule(args.inspect, args.age), args.format)
         if args.artifacts is not None:
             return audit_artifacts(args)
+        if args.sessions:
+            return audit_sessions(args)
         if args.apply is not None:
             result = agent.apply_plan(args.apply, args.confirm, allow_running=args.allow_running)
             _output(result, args.format)
