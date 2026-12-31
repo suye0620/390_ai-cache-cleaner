@@ -259,12 +259,13 @@ class TestStatus(FakeHome):
 
     def test_mcp_reuses_full_scan_and_preserves_filters(self):
         raw = scanner.Scanner().scan(include_unknown=False)
+        statusline.collect_status()
         before = self.snapshot()
         for name in ("open_prune_ui", "scan_ai_caches"):
             args = dict(harness="claude", current_session=SID)
             with patch.object(scanner.Scanner, "scan", return_value=raw) as scan:
                 result = mcp_server._call(dict(name=name, arguments=args))["structuredContent"]
-                scan.assert_called_once()
+                self.assertEqual(scan.call_count, int(name == "scan_ai_caches"))
             self.assertEqual(result["session"]["total_bytes"], 160)
             self.assertEqual(result["harness"]["key"], "claude_code")
             self.assertEqual(result["all"]["total_bytes"], 805)

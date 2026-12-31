@@ -31,6 +31,8 @@ include-package-data = false
 [tool.setuptools.package-data]
 "aicleaner._bundle" = [
     "plugin.json", "mcp_config.json", "assets/mark.svg", "assets/logo.svg",
+    ".agents/plugins/marketplace.json", ".codex-plugin/plugin.json", ".codex-plugin/mcp.json",
+    "assets/icon.png",
     "rules/AGENTS.md", "skills/ai-cache-cleaner/SKILL.md",
     "web/index.html", "web/app.js", "web/app.css", "web/tokens.css",
 ]

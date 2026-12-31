@@ -1,10 +1,13 @@
 """MCP stdio：逐帧响应 JSON-RPC 2.0，复用 CLI 的只读查询和确认计划。"""
 import json
+import secrets
 import sys
+import time
 
-from . import __version__, agent, ai_review, artifacts, sessions
+from . import __version__, agent, ai_review, artifacts, format_size, scan_units, sessions, statusline
 from .mcp_app import UI_MIME, UI_URI, render_mcp_app_html
 from .rules import TOOL_MAP
+from .scanner import Scanner
 from .server import _spawn_ui, open_ui
 
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -42,10 +45,17 @@ _SESSION_FILTERS = {"tools": _array({"type": "string", "enum": list(sessions.SES
                     "min_age_days": dict(_NUMBER, default=0), "min_size": _SIZE}
 _SCOPES = {"harness": _TEXT, "current_session": _TEXT}
 _UI = {"resourceUri": UI_URI}
+_APP_ONLY = {"ui": {"visibility": ["app"]}}
+# The stdio dispatcher processes one frame at a time. Never mix two views' partial totals.
+_plans = {}
 _RESOURCE = {"uri": UI_URI, "name": "Prune Visual Space Map", "mimeType": UI_MIME,
              "description": "Interactive ASCII Cartography disk map and cache/session inspector"}
 
 TOOLS = [
+    _tool("app_scan_plan", "列出本次扫描单元。", {**_SCOPES, "tools": _TOOLS, "fast": _FLAG},
+          meta=_APP_ONLY),
+    _tool("app_scan_unit", "只读扫描一个工具。",
+          {"unit": _TOOLS["items"], "fast": _FLAG, "scan_id": _TEXT}, ["unit"], meta=_APP_ONLY),
     _tool("scan_ai_caches", "只读扫描 AI 缓存。min_size 可用字节或 10MB；limit=0 不限，fast 跳过未识别目录。",
           {**_FILTERS, **_SCOPES, "min_size": _SIZE, "limit": dict(_NUMBER, default=20),
            "fast": _FLAG, "verbose": _FLAG}, meta={"ui": _UI}),
@@ -132,26 +142,69 @@ def _result(data, summary):
 
 
 def _open_ui(tools=None, fast=True, launch_browser=False, port=0, harness=None, current_session=None):
-    # Open immediately, even when the subsequent scan is expensive.
     if launch_browser:
         url, opened = open_ui(port, spawn=_spawn_ui)
+    filters = dict(fast=fast, limit=30, min_size=0, verbose=False)
     if tools:
-        tools = list(dict.fromkeys(tools))
-    data = agent.scan_caches(tools=tools, fast=fast, limit=30, telemetry=True,
-                             harness=harness, current_session=current_session)
-    # The protocol also carries a JSON text copy. Keep the totals and all tiles
-    # even when exceptionally long sample paths exceed the inline budget.
-    if len(_json(data).encode("utf-8", "backslashreplace")) > 300_000:
-        for item in data["items"]:
-            item.pop("paths", None)
-            item.pop("top", None)
-        data.pop("recommended_actions", None)
-        data["samples_omitted"] = True
-    summary = data["presentation"]["markdown"]
+        filters["tools"] = list(dict.fromkeys(tools))
+    if harness:
+        filters["harness"] = harness
+    if current_session:
+        filters["current_session"] = current_session
+    data = dict(action="scan", phase="pending", filters=filters, units=scan_units.plan(tools, fast),
+                **statusline.app_snapshot(tools, harness, current_session))
+    summary = "Prune · 等待界面刷新空间占用 / Ready to scan"
     if launch_browser:
         data.update(ui_url=url, browser_opened=opened)
         summary = f"[在浏览器中打开 Prune / Open Full Web UI]({url})\n\n{summary}"
     return _result(data, summary)
+
+
+def _app_plan(tools=None, fast=False, harness=None, current_session=None):
+    units = scan_units.plan(tools, fast)
+    key, sid, _ = statusline._context(harness, current_session, None, {})
+    if tools and key not in tools:
+        key = None
+    scan_id = secrets.token_hex(12)
+    if len(_plans) >= 24:
+        _plans.pop(next(iter(_plans)))
+    _plans[scan_id] = dict(units={u["id"] for u in units}, fast=fast, sid=sid, key=key,
+                           started=time.time(), status=None, totals={})
+    return _result(dict(scan_id=scan_id, units=units, harness=key,
+                        full=not tools or set(tools) == set(TOOL_MAP)), f"{len(units)} 个扫描单元")
+
+
+def _app_unit(unit, fast=False, scan_id=None):
+    state = _plans.get(scan_id)
+    if scan_id and (not state or unit not in state["units"] or fast != state["fast"]):
+        raise ValueError("扫描计划已失效或单元不匹配")
+    if state and state["status"] is None:
+        state["status"] = Scanner().refresh_processes()
+    try:
+        raw = scan_units.scan_unit(unit, fast, tool_status=state and state["status"])
+    except PermissionError:
+        return _result(dict(unit=unit, permission_required=True, grant_hint=scan_units.GRANT_HINT,
+                            items=[], total_bytes=0), scan_units.GRANT_HINT)
+    items = raw["items"]
+    running = any(t["running"] for t in raw["tools"])
+    # Samples and paths are available on inspection. They can dwarf the actual map.
+    rows = [dict(id=i["id"], tool=unit, tool_name=TOOL_MAP[unit].name, name=i["name"],
+                 priority=i["priority"], selectable=i["selectable"], mode=i["mode"], running=running,
+                 total_bytes=i["total"], total_human=format_size(i["total"]), cleanable_bytes=agent.cleanable_size(i))
+            for i in items]
+    data = dict(unit=unit, items=rows, total_bytes=sum(r["total_bytes"] for r in rows))
+    if raw.get("permission_required"):
+        data.update(permission_required=True, grant_hint=raw["grant_hint"])
+    if state:
+        if state["sid"] and unit in sessions.SESSION_TOOLS:
+            data["session"] = statusline.scan_scopes(raw, {"tools": [unit]}, state["key"], state["sid"])["session"]
+        state["units"].remove(unit)
+        if not data.get("permission_required"):
+            state["totals"][unit] = statusline._totals(items)[unit]
+        if not state["units"]:
+            del _plans[scan_id]
+            statusline.save_app_totals(state["totals"], state["started"])
+    return _result(data, f"{len(rows)} 项")
 
 
 def _call(params):
@@ -162,10 +215,13 @@ def _call(params):
     args = params.get("arguments", {})
     _validate(args, tool["inputSchema"])
     if "harness" in args:
-        from .statusline import harness_key
-        harness_key(args["harness"])
+        statusline.harness_key(args["harness"])
     if name == "open_prune_ui":
         return _open_ui(**args)
+    if name == "app_scan_plan":
+        return _app_plan(**args)
+    if name == "app_scan_unit":
+        return _app_unit(**args)
     if name == "scan_ai_caches":
         data = agent.scan_caches(telemetry=True, **args)
     elif name == "inspect_cache_rule":

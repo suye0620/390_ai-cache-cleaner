@@ -8,12 +8,18 @@ name: Release
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test:
+    # The required matrix and its per-runner timeout live in ci.yml.
     uses: ./.github/workflows/ci.yml
 
   build-apps:
     needs: test
+    timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -73,6 +79,7 @@ jobs:
 
   build-packages:
     needs: test
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -133,6 +140,7 @@ jobs:
 
   release:
     needs: [build-apps, build-packages]
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     permissions:
       contents: write

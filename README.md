@@ -80,7 +80,7 @@ prune --install-harness all --yes    # 核对后，仅为已检测到的工具�
 | Antigravity | `antigravity` | 独立插件 `~/.gemini/config/plugins/prune/`，不读写 `~/.gemini/config/config.json` |
 | Claude Code | `claude_code` | `~/.claude.json` → `mcpServers.prune`；可选[状态栏](#实时状态栏) |
 | Claude Desktop | `claude_desktop` | `%APP_SUPPORT%/Claude/claude_desktop_config.json` → `mcpServers.prune` |
-| Codex | `codex` | `~/.codex/config.toml` → `[mcp_servers.prune]` |
+| Codex | `codex` | 优先从本地市场安装 `prune@prune-marketplace`；未找到 Codex CLI 时才写入 `~/.codex/config.toml` 的 `[mcp_servers.prune]` |
 | Cursor | `cursor` | `~/.cursor/mcp.json` → `mcpServers.prune` |
 | Windsurf | `windsurf` | `~/.codeium/windsurf/mcp_config.json` → `mcpServers.prune` |
 | Trae / Trae CN / TRAE SOLO | `trae` | 按已安装版本定位，如 `%APP_SUPPORT%/Trae/User/mcp.json` → `mcpServers.prune` |
@@ -89,7 +89,21 @@ prune --install-harness all --yes    # 核对后，仅为已检测到的工具�
 
 `%APP_SUPPORT%` 指 macOS 的 `~/Library/Application Support`、Windows 的 `%APPDATA%` 或 Linux 的 `$XDG_CONFIG_HOME`（默认 `~/.config`）。
 
+<p align="center">
+  <img src="assets/demo-install.gif" width="900" alt="命令行先预览接入项，确认后在临时目录安装 Codex 和 Antigravity 插件及 Claude Code 状态栏">
+  <br><sub>接入演示 · 临时目录中的 CLI 结果，使用 <code>--with-statusline</code> 一并配置 Claude Code 状态栏。</sub>
+</p>
+
 **打开界面。** 重启客户端，确认 MCP 工具列表中有 `open_prune_ui`，然后说「打开 Prune 可视化界面，只看占用」。在 [Antigravity App](https://antigravity.google/docs/mcp-apps/) 中，`open_prune_ui` 提供侧栏和整页入口，`scan_ai_caches` 可在对话中内嵌空间图。仅支持文本的客户端可要求「在浏览器打开 Prune」，调用 `open_prune_ui` 并传 `{"launch_browser":true}`。见 [12 个 MCP 工具](#agent-与-mcp)。
+
+<p align="center">
+  <img src="assets/demo-mcp-app.gif" width="900" alt="Prune 内嵌空间图按工具显示扫描进度，点击 Codex 日志查看详情">
+  <br><sub>内嵌空间图 · 模拟宿主逐项接收扫描结果。进度按已完成的工具数计算，可随时停止后续扫描。</sub>
+</p>
+<p align="center">
+  <img src="assets/demo-statusbar.gif" width="900" alt="鼠标悬停查看本会话、Codex 和全部 AI 工具的占用，点击打开 Prune">
+  <br><sub>模拟编辑器 · 悬停查看三个范围的占用，点击状态栏打开界面。</sub>
+</p>
 
 **原生插件。** 需要一并加载 Skill、命令或规则时，可改用下面的方式，不必重复注册同一 MCP 服务。插件包 `prune-plugins-v2.1.0.zip` 解压后须保留隐藏目录，客户端要能执行 `python3`（3.10+）。
 
@@ -99,12 +113,18 @@ prune --install-harness all --yes    # 核对后，仅为已检测到的工具�
   /plugin marketplace add yoyo-wu98/390_ai-cache-cleaner
   /plugin install prune@prune-marketplace
   ```
-- **Codex**：只需 MCP 时用 `prune --install-harness codex` 预览。使用[本地插件市场](https://developers.openai.com/plugins/build/plugins)时，可解压到 `~/.codex/plugins/prune/`，在个人市场 `~/.agents/plugins/marketplace.json` 中将 Prune 的 `source.path` 设为 `./.codex/plugins/prune`，再从插件列表安装。兼容清单为 `.codex-plugin/plugin.json`。
+- **Codex**：先运行 `prune --install-harness codex` 查看拟执行的命令，确认后加 `--yes`。安装器先注册[本地市场](https://developers.openai.com/plugins/build/plugins)，再安装插件；重启 Codex 后可在「插件」中查看 Prune。没有 CLI 时仅注册 MCP 服务，不会显示为原生插件。迁移时只移除与安装器写入格式和命令匹配的旧条目，保留自定义配置。开发仓库或打包安装会按需暂存独立插件文件，避免把工作目录一起复制到插件缓存。也可在干净的插件包解压目录中手动运行：
+  ```sh
+  codex plugin marketplace add "$PWD"
+  codex plugin add prune@prune-marketplace
+  codex plugin list
+  ```
+  市场入口为 `.agents/plugins/marketplace.json`。Codex 通过 `.codex-plugin/mcp.json` 在插件目录启动 Python，Claude Code 继续使用根目录的 `.mcp.json`。
 - **Cursor**：支持本地插件的版本可将整包解压至 [本地插件目录](https://forum.cursor.com/t/local-plugin-is-not-being-picked-up-by-cursor/156549) `~/.cursor/plugins/local/prune/`，确认目录下有 `.cursor-plugin/plugin.json`。重新加载窗口后输入 `/prune`。
 
-若客户端无法解析共享 `.mcp.json` 中的 `${CLAUDE_PLUGIN_ROOT}`，改用上表的 MCP 注册方式。
+若其他客户端无法解析 `.mcp.json` 中的 `${CLAUDE_PLUGIN_ROOT}`，改用上表的 MCP 注册方式。
 
-**撤销接入。** 运行 `prune --uninstall-harness all` 预览，确认后加 `--yes`。也可把 `all` 换成单个目标。安装器只移除 Prune 注册项或 Antigravity 的 Prune 插件目录，其他服务保留。通过客户端市场安装的插件和 VSIX 请在客户端内卸载。
+**撤销接入。** 运行 `prune --uninstall-harness all` 预览，确认后加 `--yes`。也可把 `all` 换成单个目标。安装器仅处理 Prune 的接入项。卸载 Codex 原生插件需要 Codex CLI，会依次移除插件和对应的本地市场。其他客户端市场安装的插件和 VSIX 请在客户端内卸载。
 
 <p align="center">
   <a name="preview"></a>
@@ -192,7 +212,7 @@ prune --write-waybar ./prune-waybar.json             # 合并后在 modules-righ
 
 ## Agent 与 MCP
 
-**12 个 MCP 工具** · `python3 app.py --mcp`，标准输出只写协议结果。
+**12 个面向模型的 MCP 工具** · `python3 app.py --mcp`，标准输出只写协议结果。
 
 | 范围 | 工具 |
 | --- | --- |
@@ -204,7 +224,7 @@ prune --write-waybar ./prune-waybar.json             # 合并后在 modules-righ
 
 目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。可选 `ai_provider`、`ai_model`、`ai_base_url`，仅在另获发送授权后传 `consent_send_to_ai: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
 
-支持 MCP Apps 的客户端调用 `open_prune_ui`（参数 `{}`）或 `scan_ai_caches` 即可内嵌显示空间图（`ui://prune/app.html`）。点击方块检视规则，勾选 P1–P3 只生成预览；会话页只列元数据。开发时可用 `PRUNE_MCP_APP_HTML` 指定本地 HTML 文件，重新读取资源即生效。
+支持 MCP Apps 的客户端调用 `open_prune_ui`（参数 `{}`）或 `scan_ai_caches` 即可内嵌显示空间图（`ui://prune/app.html`）。`open_prune_ui` 先返回 `phase: pending` 和可用的缓存汇总，不等待磁盘扫描。支持应用调用工具的宿主会按工具刷新空间图，淡显的缓存数据由新结果逐项替换；单项失败不影响后续扫描。只支持旧式调用的宿主尝试一次普通扫描，仅显示已用时间。另有两个仅供界面使用的工具（`app_scan_plan`、`app_scan_unit`），不计入上表。点击方块检视规则，勾选 P1–P3 只生成预览；会话页只列元数据。开发时可用 `PRUNE_MCP_APP_HTML` 指定本地 HTML 文件，重新读取资源即生效。
 
 `open_prune_ui` 与 `scan_ai_caches` 可传 `harness` 和 `current_session`，顶部随扫描刷新本会话、当前工具和全部 AI 的占用。筛选后不会把局部扫描冒充全量。需要完整界面时，点击「在浏览器中打开完整界面」或调用 `open_prune_ui` 并传 `{"launch_browser":true}`。独立服务只监听本机，返回可点击的链接；闲置 30 分钟后自动退出。默认调用不启动浏览器或 HTTP 服务。
 

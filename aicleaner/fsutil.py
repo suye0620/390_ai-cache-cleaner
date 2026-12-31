@@ -29,7 +29,8 @@ def is_link(entry_or_path):
         else:
             st = os.lstat(entry_or_path)
         return _link_stat(st)
-    except OSError:
+    except OSError as exc:
+        paths.record_error(exc)
         return True
 
 
@@ -49,9 +50,13 @@ def walk(path, on_file=None, skip=None, on_dir=None, *, strict=False, exclude=No
     exclude(name)：在获取元数据前排除受保护的子项。
     """
     path = os.path.abspath(path)
+    observe = paths.scan_observer.get()
+    if observe:
+        observe()
     try:
         st = os.lstat(path)
-    except OSError:
+    except OSError as exc:
+        paths.record_error(exc)
         if strict:
             raise
         return 0, 0, 0
@@ -67,16 +72,21 @@ def walk(path, on_file=None, skip=None, on_dir=None, *, strict=False, exclude=No
     total, count, newest = 0, 0, 0
     stack = [(path, 0)]
     while stack:
+        if observe:
+            observe()
         cur, depth = stack.pop()
         check_skip = skip and os.path.normcase(cur) in skip.parents
         try:
             it = os.scandir(cur)
-        except OSError:
+        except OSError as exc:
+            paths.record_error(exc)
             if strict:
                 raise
             continue
         with it:
-            for e in it:
+            for i, e in enumerate(it):
+                if observe and i % 512 == 511:
+                    observe()
                 if exclude and exclude(e.name):
                     continue
                 if check_skip and os.path.normcase(e.path) in skip:
@@ -96,7 +106,8 @@ def walk(path, on_file=None, skip=None, on_dir=None, *, strict=False, exclude=No
                             newest = s.st_mtime
                         if on_file:
                             on_file(e.path, s.st_size, s.st_mtime, depth + 1)
-                except OSError:
+                except OSError as exc:
+                    paths.record_error(exc)
                     if strict:
                         raise
                     continue
@@ -109,7 +120,8 @@ def list_dir(path):
     try:
         with os.scandir(path) as it:
             return list(it)
-    except OSError:
+    except OSError as exc:
+        paths.record_error(exc)
         return []
 
 

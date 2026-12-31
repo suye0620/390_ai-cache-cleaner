@@ -232,6 +232,8 @@ def _fake_root(ap, a):
 
 
 def _harness(args):
+    import shlex
+    import subprocess
     from aicleaner.harness import install_harnesses, uninstall_harnesses
 
     if args.install_harness:
@@ -243,11 +245,14 @@ def _harness(args):
         _json(result)
     else:
         markdown = args.format == "agent-md"
+        join = subprocess.list2cmdline if os.name == "nt" else shlex.join
         title = "预览（dry-run），确认写入需加 --yes" if result["dry_run"] else "接入结果"
         print(("## " if markdown else "") + title)
         for item in result["results"]:
             print(("- " if markdown else "") + "{harness} / {component}: {status}, {action}  {path}".format(**item))
-            for key in ("command", "notice", "backup", "error"):
+            for command in item.get("commands", []):
+                print("  " + join(command))
+            for key in ("command", "marketplace_root", "notice", "backup", "error"):
                 if key in item:
                     print(f"  {key}: {item[key]}")
     return 0 if result["status"] == "ok" else 1

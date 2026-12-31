@@ -38,6 +38,47 @@ def _statements(text):
         yield text[start:], comments
 
 
+def installer_entry(text, commands, strict=False):
+    """Only migrate the exact two-field stanza written by the old installer."""
+    if not strict:
+        # A fallback install may have updated a pre-existing, commented table.
+        return any(merge(text, cmd) == text for cmd in commands)
+    lines = []
+    active = False
+    for raw, _ in _statements(text):
+        line = raw.strip()
+        if line.startswith("["):
+            active = bool(_TABLE.match(line))
+        if active and line and not line.startswith("#"):
+            lines.append(line)
+    return any(lines == merge("", cmd).splitlines() for cmd in commands)
+
+
+def plugin_state(text):
+    """Read the two tables created by 'codex plugin' without rewriting them."""
+    if tomllib:
+        data = tomllib.loads(text)
+        markets, plugins = data.get("marketplaces", {}), data.get("plugins", {})
+        if not isinstance(markets, dict) or not isinstance(plugins, dict):
+            raise ValueError("Codex 的 marketplaces 和 plugins 必须是 TOML 表")
+        return markets.get("prune-marketplace"), "prune@prune-marketplace" in plugins
+    # Python 3.10: only recognize the CLI's explicit table layout.
+    market, plugin, active = None, False, False
+    for raw, _ in _statements(text):
+        line = raw.strip()
+        if line.startswith("["):
+            header = line.partition("#")[0].strip().replace('"', "").replace("'", "")
+            active = header == "[marketplaces.prune-marketplace]"
+            if active:
+                market = {}
+            plugin |= header == "[plugins.prune@prune-marketplace]"
+        elif active and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            if key.strip() in ("source", "source_type"):
+                market[key.strip()] = json.loads(value)
+    return market, plugin
+
+
 def merge(text, command):
     """None removes the table and its subtables. Preserve other plugin options."""
     if tomllib:

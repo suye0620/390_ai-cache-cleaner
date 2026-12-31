@@ -69,7 +69,7 @@ class TestVisualApp(FakeHome):
 
     def test_entrypoints_and_optional_schema(self):
         tools = request("tools/list")["result"]["tools"]
-        self.assertEqual(len(tools), 12)
+        self.assertEqual(len(tools), 14)
         by_name = {tool["name"]: tool for tool in tools}
         tool = by_name["open_prune_ui"]
         self.assertIs(tool["annotations"]["readOnlyHint"], True)
@@ -90,8 +90,9 @@ class TestVisualApp(FakeHome):
             self.assertFalse(result["isError"])
             scan = result["structuredContent"]
             self.assertEqual(scan["action"], "scan")
-            self.assertEqual(scan["items"][0]["id"], "cx_logs")
-            self.assertEqual(scan["summary"]["total_bytes"], 1024)
+            self.assertEqual(scan["phase"], "pending")
+            self.assertEqual(scan["snapshot"], [])
+            self.assertIn("codex", [u["id"] for u in scan["units"]])
             self.assertEqual(scan["filters"], {"fast": True, "limit": 30, "min_size": 0, "verbose": False})
             self.assertNotIn("ui_url", scan)
             self.assertLess(len(json.dumps(result).encode()), 1_000_000)
@@ -131,13 +132,13 @@ class TestVisualApp(FakeHome):
             self.assertEqual(proc.kill.call_count, 4)
 
     def test_oversize_samples_keep_scan_totals(self):
-        data = open_ui()["result"]["structuredContent"]
-        data["items"][0]["paths"] = ["x" * 1_000_000]
-        with patch.object(mcp_server.agent, "scan_caches", return_value=data):
-            result = open_ui()["result"]
+        raw = mcp_server.agent.scan_result(tools=["codex"])
+        raw["items"][0]["paths"] = ["x" * 1_000_000]
+        with patch.object(mcp_server.scan_units, "scan_unit", return_value=raw):
+            result = request("tools/call", name="app_scan_unit", arguments={"unit": "codex"})["result"]
         self.assertLess(len(json.dumps(result).encode()), 1_000_000)
-        self.assertEqual(result["structuredContent"]["summary"]["total_bytes"], 1024)
-        self.assertTrue(result["structuredContent"]["samples_omitted"])
+        self.assertEqual(result["structuredContent"]["total_bytes"], 1024)
+        self.assertNotIn("paths", result["structuredContent"]["items"][0])
 
 
 class TestDistribution(FakeHome):

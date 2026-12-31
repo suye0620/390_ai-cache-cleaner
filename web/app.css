@@ -123,7 +123,7 @@
   border: var(--rule);
   min-height: 190px;
 }
-#field, .treemap, .map-empty, .map-overlay { position: absolute; inset: 0; }
+#field, .treemap, .map-empty { position: absolute; inset: 0; }
 #field { pointer-events: none; width: 100%; height: 100%; }
 .treemap { inset: 5px; }
 .map-foot { min-height: 35px; font-size: 11.5px; color: var(--text-2); padding: 6px 0; }
@@ -280,13 +280,27 @@
 }
 
 /* 扫描 / 悬停读数 */
-.map-overlay, .map-empty, .list-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
-.map-overlay { z-index: 5; background: var(--panel); }
-.ov-title { font-size: 15px; font-weight: 550; }
-#ovSub { max-width: 90%; overflow-wrap: anywhere; text-align: center; font-size: 12px; }
-#wave { color: var(--primary); font: 13px var(--mono); }
-.error #wave, .error #ovBar { display: none; }
-.error .ov-title { color: var(--danger); }
+.map-empty, .list-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+.scan-strip, .scan-line { display: flex; align-items: center; gap: 4px 12px; }
+.scan-strip { flex: none; padding: 10px 14px; margin-bottom: 12px; }
+.scan-info { flex: 1; min-width: 0; }
+.scan-line { flex-wrap: wrap; overflow-wrap: anywhere; }
+#ovTitle { font-weight: 550; }
+#ovSub { margin-left: auto; font-size: 12px; }
+#cacheAge { color: var(--primary); background: var(--primary-soft); padding: 1px 6px; font-size: 12px; }
+#ovBar { margin-top: 7px; height: 5px; background: var(--line); overflow: hidden; }
+#scanFill { width: 0; height: 100%; background: var(--primary); transition: width .22s ease-out; }
+@media (prefers-reduced-motion: no-preference) {
+  #ovBar.pending::after { content: ''; display: block; position: relative; top: -100%; width: 35%; height: 100%; background: var(--primary); animation: scan-shimmer .2s both; }
+}
+@keyframes scan-shimmer { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.error #ovBar { display: none; }
+.error #ovTitle { color: var(--danger); }
+#scanIssues { flex: none; margin-bottom: 12px; padding: 8px 14px; background: var(--warning-bg); color: var(--p2); max-height: 84px; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; }
+#app.cached :is(.stats, .treemap, .list) { opacity: .64; }
+#app.pending .stats:empty { background: repeating-linear-gradient(90deg, var(--panel-2) 0 calc(20% - 1px), var(--line) 0 20%); }
+#app.pending .treemap:empty { background: linear-gradient(90deg, var(--panel-2) 59%, transparent 59% 60%, var(--panel) 60%); }
+#app.pending .list:empty { margin: 0 var(--pad); background: repeating-linear-gradient(var(--panel-2) 0 36px, transparent 36px 46px); }
 .tip {
   position: fixed;
   z-index: 30;

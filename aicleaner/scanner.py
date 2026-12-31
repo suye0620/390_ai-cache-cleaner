@@ -13,6 +13,11 @@ from .rules import (CATEGORIES, PRIORITIES, PROTECTED_NAMES, RULE_MAP, RULES, TO
                     TOOL_PROTECTED_NAMES, UNKNOWN_KEYWORDS, UNKNOWN_MIN_SIZE, UNKNOWN_SCAN_DIRS)
 
 
+def _workers(size):
+    return ThreadPoolExecutor(max_workers=size, initializer=paths.scan_observer.set,
+                              initargs=(paths.scan_observer.get(),))
+
+
 def running_processes():
     """只读进程名，不读取命令行参数；保留带和不带 .exe 的别名。"""
     windows = os.name == "nt"
@@ -103,7 +108,8 @@ class Scanner:
 
     # ------------------------------------------------------------ 主流程
 
-    def scan(self, ids=None, *, tools=None, priorities=None, include_rest=True, include_unknown=True):
+    def scan(self, ids=None, *, tools=None, priorities=None, include_rest=True, include_unknown=True,
+             tool_status=None):
         """按工具和级别生成新快照；显式传 ids 时仅增量重扫命中规则（清理后用）。"""
         tools = None if tools is None else set(tools)
         priorities = None if priorities is None else set(priorities)
@@ -128,7 +134,7 @@ class Scanner:
             self._tick(rule.name)
             return rule, stats
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with _workers(8) as pool:
             for rule, stats in pool.map(work, rules):
                 self.covered[rule.id] = stats["covered"]
                 if stats["total"] > 0:
@@ -147,7 +153,8 @@ class Scanner:
 
         result = {
             "items": sorted(self.items.values(), key=lambda x: -x["total"]),
-            "tools": [t for t in _tool_status() if tools is None or t["key"] in tools],
+            "tools": [t for t in (_tool_status() if tool_status is None else tool_status)
+                      if tools is None or t["key"] in tools],
             "priorities": {str(k): v for k, v in PRIORITIES.items()},
             "categories": CATEGORIES,
             "disk": disk_info(),
@@ -216,7 +223,7 @@ class Scanner:
                     total, files, newest = total + s, files + c, max(newest, m)
             return tool, roots, total, files, newest, top
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with _workers(6) as pool:
             for tool, roots, total, files, newest, top in pool.map(work, selected):
                 rid = f"{tool.key}__rest"
                 if total <= 0:
@@ -271,7 +278,7 @@ class Scanner:
         def work(p):
             return p, fsutil.walk(p)
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with _workers(6) as pool:
             for p, (size, files, newest) in pool.map(work, candidates):
                 if size < UNKNOWN_MIN_SIZE:
                     continue

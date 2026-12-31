@@ -10,6 +10,7 @@ from . import format_size, runtime_cache
 from .rules import TOOL_MAP
 
 _CACHE = "status-cache.json"
+_APP_CACHE = "app-scan.json"
 _LOCK = "status-refresh.lock"
 _VERSION = "1.0"
 _STDIN_LIMIT = 65536
@@ -274,8 +275,8 @@ def _scan(key, current, path):
     return data
 
 
-def _cached():
-    data = runtime_cache.read_json(_CACHE)
+def _cached(name=_CACHE):
+    data = runtime_cache.read_json(name)
     if not data or data.get("schema_version") != _VERSION or data.get("platform") != _platform():
         return None
     stamp = data.get("updated_at")
@@ -290,6 +291,41 @@ def _cached():
         if not all(type(v) is int and 0 <= v < 2**80 for v in row.values()):
             return None
     return data
+
+
+def app_snapshot(tools, harness, current_session):
+    """Read only. A cache miss must never trigger collect_status or a background walk."""
+    status = _cached()
+    cache = max(filter(None, (status, _cached(_APP_CACHE))), key=lambda c: c["updated_at"], default=None)
+    if not cache:
+        return dict(cached_at=None, stale=True, snapshot=[], session=None, harness=None, all=None)
+    key, sid, _ = _context(harness, current_session, None, {})
+    allowed = set(tools or TOOL_MAP)
+    if key not in allowed:
+        key = None
+    stamp = cache["updated_at"]
+    tool, total, breakdown = _scopes(cache["tools"], key)
+    session = None
+    if sid and status and isinstance(index := status.get("sessions"), dict):
+        rows = index.get(sid)
+        if isinstance(rows, list):
+            subset = [r for r in rows if isinstance(r, list) and len(r) == 3
+                      and isinstance(r[0], str) and r[0] in allowed]
+            session = _session({sid: subset}, key, sid, None)
+    return dict(cached_at=stamp, stale=time.time() - stamp > 120,
+                snapshot=[t for t in breakdown if t["key"] in allowed],
+                session=session, harness=tool, all=total if allowed == set(TOOL_MAP) else None)
+
+
+def save_app_totals(totals, started):
+    """Only complete server-computed aggregates. Preserve the separate live-session index."""
+    if not totals.keys() >= TOOL_MAP.keys() - {"unknown"} or time.time() - started > 300:
+        return
+    if (previous := _cached(_APP_CACHE)) and previous["updated_at"] > started:
+        return
+    tools = dict(totals, unknown=dict.fromkeys(_FIELDS, 0))
+    runtime_cache.write_json(_APP_CACHE, dict(schema_version=_VERSION, platform=_platform(),
+                                              updated_at=started, tools=tools))
 
 
 def _background_refresh(key, sid, path):

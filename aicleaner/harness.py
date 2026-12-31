@@ -7,9 +7,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from . import __version__, paths
 from .rules import TRAE_APPS
@@ -38,6 +40,9 @@ def _destinations(name):
     """Return (file or plugin directory, indicators). Never inspect Gemini settings."""
     bases = paths.bases()
     home, support = Path(bases["~"]), Path(bases["%APP_SUPPORT%"])
+    codex = home / ".codex"
+    if not os.getenv("AICLEAN_FAKE_ROOT") and os.getenv("CODEX_HOME"):
+        codex = Path(os.environ["CODEX_HOME"]).expanduser().absolute()
     if name == "trae":
         # Do not silently pick the first edition if several are installed.
         users = [support / app / "User" for app in TRAE_APPS]
@@ -47,7 +52,7 @@ def _destinations(name):
         "antigravity": (home / ".gemini/config/plugins/prune", home / ".gemini"),
         "claude_code": (home / ".claude.json", home / ".claude"),
         "claude_desktop": (support / "Claude/claude_desktop_config.json",),
-        "codex": (home / ".codex/config.toml",),
+        "codex": (codex / "config.toml",),
         "cursor": (home / ".cursor/mcp.json", support / "Cursor"),
         "windsurf": (home / ".codeium/windsurf/mcp_config.json", support / "Windsurf", home / ".windsurf"),
         "vscode": (support / "Code/User/mcp.json", support / "Code"),
@@ -79,9 +84,17 @@ def _read(path):
     return path.read_bytes() if _check(path) else None
 
 
-def _backup(path):
+def _backup_prefix(path):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    return path.with_name(f"{path.name}.{stamp}.prune.bak")
+    return f"{path.name}.{stamp}."
+
+
+def _save_backup(path, before):
+    # mkstemp uses exclusive creation with retries even on a coarse Windows clock.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=_backup_prefix(path), suffix=".prune.bak")
+    with os.fdopen(fd, "wb") as saved:
+        saved.write(before)
+    return Path(name)
 
 
 def _write(path, before, body):
@@ -94,13 +107,17 @@ def _write(path, before, body):
         with os.fdopen(fd, "wb") as f:
             f.write(body)
         if before is not None:
-            backup = _backup(path)
-            fd = os.open(backup, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as saved:
-                saved.write(before)
-        if _read(path) != before:
-            raise ValueError("配置已变化，请重新预览")
-        os.replace(tmp, path)
+            backup = _save_backup(path, before)
+        for attempt in range(5):
+            if _read(path) != before:
+                raise ValueError("配置已变化，请重新预览")
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if sys.platform != "win32" or attempt == 4:
+                    raise
+                time.sleep(0.05)
     finally:
         Path(tmp).unlink(missing_ok=True)
     return backup
@@ -159,14 +176,19 @@ def _json_config(text, name, command, row):
     return json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
-def _config(path, name, command, row):
+def _config(path, name, command, row, migrating=False):
     before = _read(path)
     if before is None and not command:
         return None
     text = before.decode("utf-8-sig") if before else ""
     if name == "codex":
-        from ._harness_toml import merge
+        from ._harness_toml import installer_entry, merge
         updated = merge(text, command)
+        if not command and updated != text:
+            known = [_mcp_command(), ["prune-mcp"], [sys.executable, str(_resources() / "app.py"), "--mcp"]]
+            if not installer_entry(text, known, strict=migrating):
+                row["notice"] = "保留用户自定义的 [mcp_servers.prune]，请手动检查是否重复"
+                return None
     else:
         updated = _json_config(text or "{}", name, command, row)
     if updated == text or (not text and not command):
@@ -176,13 +198,17 @@ def _config(path, name, command, row):
     return lambda: _write(path, before, body)
 
 
-def _plugin_files():
+def _plugin_files(codex=False):
     root = _resources()
     files = {name: root / name for name in (
         "plugin.json", "mcp_config.json", "app.py", "assets/logo.svg", "assets/mark.svg",
         "rules/AGENTS.md", "skills/ai-cache-cleaner/SKILL.md",
         "web/index.html", "web/app.js", "web/app.css", "web/tokens.css")}
     files.update({"aicleaner/" + p.name: p for p in Path(__file__).parent.glob("*.py")})
+    if codex:
+        for name in (".agents/plugins/marketplace.json", ".codex-plugin/plugin.json",
+                     ".codex-plugin/mcp.json", "assets/icon.png"):
+            files[name] = root / name
     if "aicleaner/cli.py" not in files:
         raise ValueError("安装包缺少独立运行所需的 Python 源文件")
     return {name: source.read_bytes() for name, source in files.items()}
@@ -202,7 +228,7 @@ def _plugin_identity(path):
     return st.st_dev, st.st_ino, st.st_mtime_ns
 
 
-def _plugin(path, install):
+def _plugin(path, install, codex=False):
     original = _plugin_identity(path)
 
     def check_current():
@@ -216,7 +242,7 @@ def _plugin(path, install):
     if not install:
         return remove if original else None
 
-    files = _plugin_files()
+    files = _plugin_files(codex)
     if original and all(_read(path / name) == body for name, body in files.items()):
         return None
 
@@ -232,7 +258,7 @@ def _plugin(path, install):
                 target.write_bytes(body)
             if original:
                 # Keep the old copy outside the directory scanned for plugins.
-                backup = _backup(path.parent.parent / path.name)
+                backup = path.parent.parent / (_backup_prefix(path) + uuid4().hex + ".prune.bak")
                 path.rename(backup)
             try:
                 stage.rename(path)
@@ -243,6 +269,92 @@ def _plugin(path, install):
         return backup
 
     return publish
+
+
+def _codex_cli(home):
+    """No child process in ordinary FakeHome tests, even on a developer Mac."""
+    if os.getenv("AICLEAN_FAKE_ROOT") and (
+            os.getenv("CODEX_HOME") != str(home) or os.getenv("HOME") != str(home.parent)):
+        return None
+    bundle = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli")
+    for candidate in (bundle / "CodexCLI.app/Contents/MacOS/codex", bundle / "bin/codex"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    candidate = shutil.which("codex")
+    if candidate and sys.platform == "darwin":
+        blocked = Path("/usr/local/bin/codex")
+        if Path(candidate).resolve() == blocked.resolve():
+            return None
+    return candidate
+
+
+def _marketplace_source(home, staged):
+    root = _resources()
+    # Codex copies the entire tree, even .git and ignored files. Use the clean
+    # release root directly, but stage an allowlist for checkouts and bundles.
+    omit = (".git", ".codex-home", ".env", ".venv", "build", "dist", "demo_home")
+    if (getattr(sys, "frozen", False) or not (root / "aicleaner/cli.py").is_file()
+            or home.is_relative_to(root) or any((root / p).exists() for p in omit)):
+        return staged
+    return root
+
+
+def _codex_plugin(path, cli, install, row):
+    """Preview CLI operations first. Never remove the old MCP before a successful install."""
+    from ._harness_toml import plugin_state
+
+    before = _read(path)
+    text = before.decode("utf-8-sig") if before else ""
+    market, plugin = plugin_state(text)
+    home = path.parent
+    staged = home / "prune" / "marketplace"
+    root = _marketplace_source(home, staged)
+    if market is not None:
+        if (not isinstance(market, dict) or market.get("source_type") != "local"
+                or market.get("source") not in (str(root), str(staged))):
+            raise ValueError("已存在其他来源的 prune-marketplace，保留原配置")
+        root = Path(market["source"])
+    prepare = _plugin(staged, install, codex=True) if root == staged else None
+    if prepare:
+        row["marketplace_root"] = str(staged)
+    raw = _config(path, "codex", None, row, migrating=True)
+    commands = row["commands"] = []
+    if install:
+        commands.append([cli, "plugin", "marketplace", "add", str(root)])
+        commands.append([cli, "plugin", "add", "prune@prune-marketplace"])
+    else:
+        if plugin:
+            commands.append([cli, "plugin", "remove", "prune@prune-marketplace"])
+        if market is not None:
+            commands.append([cli, "plugin", "marketplace", "remove", "prune-marketplace"])
+    if raw:
+        row["notice"] = "移除安装器创建的 [mcp_servers.prune]"
+    if not commands and not prepare:
+        return raw
+
+    def run():
+        if _read(path) != before:
+            raise ValueError("配置已变化，请重新预览")
+        if before is not None:
+            row["backup"] = str(_save_backup(path, before))
+        if prepare and install:
+            prepare()
+        home.mkdir(parents=True, exist_ok=True)
+        for args in commands:
+            result = subprocess.run(args, env=dict(os.environ, CODEX_HOME=str(home)),
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            if result.returncode:
+                reason = (result.stderr or result.stdout).decode("utf-8", "replace").strip()
+                raise RuntimeError(f"codex plugin ({result.returncode}): {reason}")
+        if raw:
+            # The CLI rewrites config.toml. Re-read and recheck ownership against its latest bytes.
+            remove = _config(path, "codex", None, row, migrating=True)
+            if remove:
+                remove()
+        if prepare and not install:
+            prepare()
+
+    return run
 
 
 def _vsix(path, editor, row):
@@ -300,9 +412,10 @@ def _configure(targets, apply, install, with_statusline=False, with_vsix=None):
     results = []
     for name in names:
         for index, (path, indicators) in enumerate(_destinations(name)):
-            detected = os.path.lexists(path) or any(p.is_dir() for p in indicators)
+            codex = _codex_cli(path.parent) if name == "codex" else None
+            detected = bool(codex) or os.path.lexists(path) or any(p.is_dir() for p in indicators)
             status = "detected" if detected else "not_installed"
-            parts = [("plugin" if name == "antigravity" else "mcp", path)]
+            parts = [("plugin" if name == "antigravity" or codex else "mcp", path)]
             if name == "claude_code" and (with_statusline or not install):
                 parts.append(("statusLine", path.parent / ".claude/settings.json"))
             if with_vsix is not None and name in EDITORS and index == 0:
@@ -315,7 +428,9 @@ def _configure(targets, apply, install, with_statusline=False, with_vsix=None):
                     results.append(row)
                     if auto and not detected:
                         continue
-                    if part == "plugin":
+                    if codex:
+                        change = _codex_plugin(dest, codex, install, row)
+                    elif part == "plugin":
                         change = _plugin(dest, install)
                     elif part == "vsix":
                         change = _vsix(dest, EDITORS[name], row)

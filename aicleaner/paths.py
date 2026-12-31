@@ -3,6 +3,15 @@ import glob
 import os
 import sys
 import tempfile
+from contextvars import ContextVar
+
+# UI units can report otherwise skipped permissions without changing CLI or cleanup semantics.
+scan_observer = ContextVar("scan_observer", default=None)
+
+
+def record_error(exc):
+    if isinstance(exc, PermissionError) and (observe := scan_observer.get()):
+        observe(exc)
 
 
 def platform_name():
@@ -80,7 +89,12 @@ def expand(pattern):
         found = glob.glob(os.path.join(glob.escape(base), tail))
     else:
         p = os.path.normpath(os.path.join(base, tail))
-        found = [p] if os.path.lexists(p) else []
+        try:
+            os.lstat(p)
+        except OSError as exc:
+            record_error(exc)
+            return []
+        found = [p]
     if not found or not base:
         return sorted({os.path.normpath(p) for p in found})
     # 以最外层可信根为锚，不把 home 下已被重定向的 AppData、Library 等当成可信根。

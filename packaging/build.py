@@ -16,11 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from aicleaner import __version__
 
-# Files copied into a standalone Antigravity plugin from a desktop build.
+# Files copied into standalone Antigravity and Codex plugins from a desktop build.
 # Keep in sync with the wheel's aicleaner._bundle in pyproject.toml.
 PLUGIN_FILES = (
     "app.py", "plugin.json", "mcp_config.json", "assets/logo.svg", "assets/mark.svg",
     "rules/AGENTS.md", "skills/ai-cache-cleaner/SKILL.md",
+    ".agents/plugins/marketplace.json", ".codex-plugin/plugin.json", ".codex-plugin/mcp.json",
+    "assets/icon.png",
 )
 
 
@@ -103,7 +105,7 @@ def build_plugins(dist):
     """Package the four plugin layouts at archive root, without checkout state."""
     names = {
         *PLUGIN_FILES, ".mcp.json", ".claude-plugin/plugin.json",
-        ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
         ".cursor-plugin/plugin.json", "commands/prune.md", "rules/prune.mdc",
     }
     for pattern in ("aicleaner/*.py", "web/*.html", "web/*.css", "web/*.js",

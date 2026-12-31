@@ -15,7 +15,8 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
-from . import APP_NAME, REPORT_TITLE, agent, ai_review, artifacts, engine, fsutil, paths, runtime_cache, sessions
+from . import (APP_NAME, REPORT_TITLE, agent, ai_review, artifacts, engine, fsutil, paths,
+               runtime_cache, scan_units, sessions)
 from .cleaner import Cleaner
 from .rules import RULE_MAP
 from .scanner import Scanner
@@ -242,14 +243,97 @@ class App:
         self.cleaner = Cleaner()
         self.busy = threading.Lock()
         self.last_request = time.monotonic()
+        self._stop = threading.Event()
+        self.partial = None  # 仅进度接口可见；导出、打开位置和清理只用完成的快照。
+
+    def scan_progress(self, after):
+        with self.scanner.lock:
+            state = dict(self.scanner.state)
+            cursor = f"{state.get('scan_id', '')}:{state['done']}"
+            partial = self.partial if after != cursor else None
+        return {"scan": state, "cursor": cursor, "partial": partial}
+
+    def stop_scan(self, scan_id):
+        with self.scanner.lock:
+            state = self.scanner.state
+            if not scan_id or state.get("scan_id") != scan_id or state["phase"] != "scanning":
+                return False
+            self._stop.set()
+            state["phase"] = "stopping"
+            return True
+
+    def _scan_all(self, units):
+        scanner = self.scanner
+        state = scanner.state
+        tools = Scanner().refresh_processes()
+        cached = (scanner.result or {}).get("items", [])
+        found, issues, snapshot = [], [], None
+        for done, unit in enumerate(units, 1):
+            with scanner.lock:
+                if state["phase"] == "stopping":
+                    break
+                state.update(current=unit["name"], current_en=unit["name_en"])
+            try:
+                data = scan_units.scan_unit(unit["id"], tool_status=tools, cancelled=self._stop.is_set)
+                found.extend(data["items"])
+                if data.get("permission_required"):
+                    issues.append({**unit, "permission_required": True, "grant_hint": data["grant_hint"]})
+                snapshot = {k: data[k] for k in ("home", "disk", "priorities", "categories")}
+            except PermissionError:
+                issues.append({**unit, "permission_required": True, "grant_hint": scan_units.GRANT_HINT})
+            except Exception as exc:  # 一个工具失败时，继续其余工具。
+                if self._stop.is_set():
+                    break
+                issues.append({**unit, "error": str(exc) or type(exc).__name__})
+            cached = [i for i in cached if i["tool"] != unit["id"]]
+            with scanner.lock:
+                state.update(done=done, bytes=sum(i["total"] for i in found), issues=list(issues),
+                             cached_at=scanner.result["scanned_at"] if cached else None)
+                if snapshot:
+                    self.partial = dict(snapshot, tools=tools, elapsed=round(time.time() - state["started"], 1),
+                                        items=sorted(found + cached, key=lambda i: -i["total"]))
+
+        with scanner.lock:
+            state.update(current="", current_en="", cached_at=None)
+            if state["phase"] == "stopping":
+                state["phase"] = "cancelled"
+            elif snapshot is None:
+                state["phase"] = "failed"
+            else:
+                now = time.time()
+                scanner.items = {i["id"]: i for i in found}
+                scanner.covered.clear()
+                scanner.result = dict(snapshot, tools=tools, items=sorted(found, key=lambda i: -i["total"]),
+                                      scanned_at=now, elapsed=round(now - state["started"], 1))
+                state["phase"] = "done"
+            self.partial = None
+
+    def _reset_scan(self):
+        with self.scanner.lock:
+            self.scanner.state = {"phase": "idle", "done": 0, "total": 0, "current": "", "started": 0}
 
     def start_scan(self, ids=None):
+        units = scan_units.plan() if ids is None else None
         if not self.busy.acquire(blocking=False):
             return False
+        if ids is None:
+            with self.scanner.lock:
+                self._stop.clear()
+                self.scanner.state = {"phase": "scanning", "scan_id": secrets.token_hex(8),
+                                      "done": 0, "total": len(units), "current": "", "started": time.time()}
+        else:
+            self._reset_scan()
 
         def job():
             try:
-                self.scanner.scan(ids)
+                if ids is None:
+                    self._scan_all(units)
+                else:
+                    self.scanner.scan(ids)
+            except Exception as exc:
+                with self.scanner.lock:
+                    self.partial = None
+                    self.scanner.state.update(phase="failed", error=str(exc))
             finally:
                 self.busy.release()
         threading.Thread(target=job, daemon=True).start()
@@ -258,6 +342,7 @@ class App:
     def start_clean(self, requests, mode):
         if not self.busy.acquire(blocking=False):
             return False
+        self._reset_scan()
 
         def job():
             try:
@@ -356,6 +441,10 @@ def make_handler(app, port_ref):
             if route == "/api/status":
                 return self._send(200, {"scan": app.scanner.status(), "clean": app.cleaner.status(),
                                         "busy": app.busy.locked()})
+            if route == "/api/scan/progress":
+                after = parse_qs(query).get("after", [""])[0]
+                return self._send(200, {"busy": app.busy.locked(), **app.scan_progress(after),
+                                        "clean": app.cleaner.status()})
             if route == "/api/result":
                 return self._send(200, app.scanner.result or {})
             if route == "/api/export":
@@ -386,6 +475,8 @@ def make_handler(app, port_ref):
                 return self._send(400, {"error": str(exc)})
             if route == "/api/scan":
                 return self._send(200, {"ok": app.start_scan()})
+            if route == "/api/scan/stop":
+                return self._send(200, {"ok": app.stop_scan(data.get("scan_id"))})
             if route == "/api/processes":
                 return self._send(200, {"tools": app.scanner.refresh_processes()})
             if route == "/api/sessions/review":

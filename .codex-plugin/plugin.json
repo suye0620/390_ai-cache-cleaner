@@ -8,6 +8,24 @@
   },
   "homepage": "https://yoyo-wu98.github.io/tools/prune.html",
   "repository": "https://github.com/yoyo-wu98/390_ai-cache-cleaner",
+  "license": "MIT",
+  "keywords": ["disk-usage", "cache", "sessions", "treemap", "mcp"],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json"
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "Prune",
+    "shortDescription": "Inspect AI disk usage and preview cleanup",
+    "longDescription": "Compare local disk usage across 28 AI tools. Inspect caches and session artifacts in a treemap, then review a cleanup plan before moving selected files to the trash.",
+    "developerName": "yoyo-wu98",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://yoyo-wu98.github.io/tools/prune.html",
+    "logo": "./assets/icon.png",
+    "defaultPrompt": [
+      "Open the Prune disk usage map.",
+      "Show me which AI tools use the most space.",
+      "Preview safe cache cleanup without changing files."
+    ],
+    "brandColor": "#2582CE"
+  }
 }

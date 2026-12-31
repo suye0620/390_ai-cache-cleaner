@@ -523,7 +523,7 @@
 
     const start = performance.now();
     function scramble(now) {
-      const t = motion.matches || document.hidden ? 1 : (now - start) / 180;
+      const t = S.busy || motion.matches || document.hidden ? 1 : (now - start) / 180;
       for (const [digit, n] of animate) {
         digit.textContent = n.replace(/\d/g, (c, i) =>
           t >= (i + 1) / n.length ? c : '0123456789·#'[Math.floor(Math.random() * 12)]);
@@ -777,7 +777,7 @@
     $('#btnScan').disabled = S.busy;
     $('#btnArtifacts').disabled = S.busy;
     $('#copyTree').disabled = S.busy || Boolean(S.retry) || !$('.tree-group');
-    $('#btnExport').disabled = !S.data || S.busy;
+    $('#btnExport').disabled = !S.data || S.busy || Boolean(S.retry);
     $('#selSize').textContent = fmt(size);
     const b = $('#btnClean');
     b.disabled = !sel.length || !size || S.busy || Boolean(S.retry);
@@ -1461,36 +1461,84 @@
     if (first) for (const it of S.items) if (it.priority === 1 && cleanable(it) > 0) S.selected.add(it.id);
   }
 
-  let scanFrame;
-  function wave(now) {
-    cancelAnimationFrame(scanFrame);
-    if (motion.matches || document.hidden || !S.busy || S.retry) {
-      $('#wave').textContent = '░▒▓█▓▒░';
-      return;
-    }
-    const offset = Math.floor(now / 24) % 28;
-    $('#wave').textContent = '░'.repeat(offset) + '▒▓█▓▒' + '░'.repeat(27 - offset);
-    scanFrame = requestAnimationFrame(wave);
+  const zh = /^zh/i.test(navigator.language);
+  const tr = (cn, en) => zh ? cn : en;
+  const stop = $('#btnStop');
+  stop.textContent = tr('停止', 'Stop');
+  $('#btnScan').lastChild.textContent = tr('重新扫描', 'Rescan');
+  $('#btnRetry').textContent = tr('重试', 'Retry');
+
+  function cacheBadge(ts) {
+    $('#app').classList.toggle('cached', Boolean(ts));
+    $('#cacheAge').hidden = !ts;
+    if (!ts) return;
+    const mins = Math.floor((Date.now() / 1000 - ts) / 60);
+    const age = mins < 1 ? tr('刚刚缓存', 'Cached just now')
+      : tr(`缓存于 ${mins} 分钟前`, `Cached ${mins} min ago`);
+    $('#cacheAge').textContent = age + tr(' · 正在刷新', ' · Refreshing');
   }
 
-  function progress(cleaning, { total = 0, done = 0, current = '' } = {}) {
-    const ratio = total ? done / total : 0;
-    // 服务端只提供任务名称。已有结果能唯一定位工具时才补全工具名。
-    const known = S.items.filter(it => it.name === current);
-    const task = known.length === 1 ? toolName(known[0].tool) + ' / ' + current : current;
-    $('#ovTitle').textContent = cleaning ? '正在清理…' : 'Prune 正在扫描本机 AI 工具…';
-    $('#ovBar').textContent = `[${bar(ratio, 20, '▓')}] ${Math.round(ratio * 100)}%`;
-    $('#ovSub').textContent = `> ${cleaning ? 'CLEAN' : 'SCAN'} :: ${task || '准备中'} (${done}/${total})`;
+  function showIssues(issues = []) {
+    const box = $('#scanIssues');
+    box.hidden = !issues.length;
+    box.textContent = issues.map(i => {
+      const message = i.permission_required
+        ? tr(i.grant_hint, 'Check read access to this tool’s folder in system settings, then retry.')
+        : i.error;
+      return `${zh ? i.name : i.name_en} · ${message}`;
+    }).join('\n');
+  }
+
+  function progress(cleaning, task = {}) {
+    const { total = 0, done = 0, current, started, scan_id, phase } = task;
+    const percent = total ? Math.round(done / total * 100) : 0;
+    const stopping = phase === 'stopping';
+    const label = cleaning ? tr('正在清理', 'Cleaning')
+      : stopping ? tr('正在停止', 'Stopping') : tr('正在扫描', 'Scanning');
+    const parts = [total ? `${label} ${done} / ${total}` : tr('正在准备', 'Preparing')];
+    if (current) parts.push(zh ? current : task.current_en || current);
+    if (scan_id) parts.push(tr('已发现 ', 'Found ') + fmt(task.bytes));
+    $('#ovTitle').textContent = parts.join(' · ');
+    const seconds = started ? Math.max(0, Date.now() / 1000 - started) : 0;
+    $('#ovSub').textContent = `${percent}% · ${seconds.toFixed(1)} s`;
+    $('#ovBar').classList.toggle('pending', !total);
+    if (total) $('#ovBar').setAttribute('aria-valuenow', percent);
+    else $('#ovBar').removeAttribute('aria-valuenow');
+    $('#scanFill').style.width = percent + '%';
+    stop.hidden = !scan_id || !['scanning', 'stopping'].includes(phase);
+    stop.disabled = stopping;
+    stop.dataset.id = scan_id || '';
   }
 
   async function poll() {
+    let cursor = '';
     for (;;) {
-      const st = await api('/api/status');
-      if (!st.busy) return st;
+      const st = await api('/api/scan/progress?after=' + encodeURIComponent(cursor));
+      cursor = st.cursor;
+      showIssues(st.scan.issues);
       const cleaning = st.clean.phase === 'cleaning';
       progress(cleaning, cleaning ? st.clean : st.scan);
+      if (!st.busy) return st;
+      if (st.partial) {
+        cacheBadge(st.scan.cached_at);
+        if (st.partial.items.length) {
+          loadResult(st.partial, false);
+          renderAll();
+        }
+      }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
+  }
+
+  function clearPartial() {
+    S.data = S.focus = S.zoom = null;
+    S.items = [];
+    S.byId = {};
+    S.tools = {};
+    S.selected.clear();
+    for (const id of ['system', 'stats', 'treemap', 'list', 'legend']) $('#' + id).replaceChildren();
+    $('#disk').hidden = true;
+    renderDetail();
   }
 
   async function waitIdle({ first = false, rescan = false, cleaned = false } = {}) {
@@ -1499,48 +1547,63 @@
     S.retry = null;
     renderFoot();
     const ov = $('#overlay');
-    $('#treemap').inert = true;
+    $('.main').inert = true;
+    $('#app').classList.add('pending');
     ov.hidden = false;
     ov.classList.remove('error');
     $('#btnRetry').hidden = true;
     hideTip();
     stopField();
+    showIssues();
     progress(cleaned);
-    wave(performance.now());
     try {
-      // 首次打开复用五分钟内的结果；清理后的重试只读取状态，绝不重新提交清理。
+      // 立即展示上次完整结果。新窗口加入正在运行的扫描，清理后的重试只读取状态。
       if (first && !rescan) {
-        await poll();
         const cached = await api('/api/result');
-        if (cached.items && Date.now() / 1000 - cached.scanned_at < 300) {
-          loadResult(cached, true);
+        if (cached.items) {
+          loadResult(cached, false);
           renderAll();
-          ov.hidden = true;
-          return;
         }
-        rescan = true;
+        rescan = !(await api('/api/status')).busy;
       }
+      if (!cleaned) cacheBadge(S.data?.scanned_at);
       if (rescan) {
         const r = await api('/api/scan', {});
-        if (!r.ok) throw new Error('已有任务正在运行，请稍后重试');
+        if (!r.ok) throw new Error(tr('已有任务正在运行，请稍后重试', 'Another task is running. Please retry.'));
         rescan = false;
       }
       const st = await poll();
-      loadResult(await api('/api/result'), first);
+      if (st.scan.phase === 'failed') {
+        rescan = true;
+        throw new Error(st.scan.error || tr('扫描未完成，请重试', 'Scan incomplete. Please retry.'));
+      }
+      const result = await api('/api/result');
+      if (st.scan.phase === 'cancelled') {
+        if (result.items) {
+          loadResult(result, first);
+          renderAll();
+        } else clearPartial();
+        toast(tr('扫描已停止，未保存部分结果', 'Scan stopped. Partial results were not saved.'));
+        ov.hidden = true;
+        return;
+      }
+      loadResult(result, first);
       if (cleaned && st.clean.report) showReport(st.clean.report);
       else renderAll();
       ov.hidden = true;
     } catch (e) {
       S.retry = () => waitIdle({ first, rescan, cleaned });
       ov.classList.add('error');
-      $('#ovTitle').textContent = '[ERR] 无法更新扫描结果';
+      $('#ovTitle').textContent = tr('无法更新扫描结果', 'Could not refresh results');
       $('#ovSub').textContent = e.message;
       $('#btnRetry').hidden = false;
       $('#btnRetry').focus();
     } finally {
-      cancelAnimationFrame(scanFrame);
+      cacheBadge(null);
+      stop.hidden = true;
+      $('#app').classList.remove('pending');
       S.busy = false;
-      $('#treemap').inert = !ov.hidden;
+      $('.main').inert = !ov.hidden;
       renderFoot();
     }
   }
@@ -1639,13 +1702,21 @@
       }
     });
     wrap.addEventListener('pointerleave', stopField);
-    const reset = () => { stopField(); wave(performance.now()); };
-    motion.addEventListener('change', reset);
-    document.addEventListener('visibilitychange', reset);
+    motion.addEventListener('change', stopField);
+    document.addEventListener('visibilitychange', stopField);
   }
 
   function bind() {
     $('#btnScan').addEventListener('click', () => waitIdle({ rescan: true, first: !S.data }));
+    stop.addEventListener('click', async () => {
+      stop.disabled = true;
+      try {
+        await api('/api/scan/stop', { scan_id: stop.dataset.id });
+      } catch (e) {
+        stop.disabled = false;
+        toast(e.message, 'error');
+      }
+    });
     $('#btnArtifacts').addEventListener('click', openArtifacts);
     $('#btnRetry').addEventListener('click', () => S.retry?.());
     $('#btnTheme').addEventListener('click', () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));

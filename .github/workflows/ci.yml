@@ -2,15 +2,26 @@ name: CI
 
 "on":
   push:
+    branches: ['**']  # Release calls this workflow for tags.
   pull_request:
   workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  # Collapse identical pushes as a whole matrix, not as racing individual jobs.
+  group: ci-${{ github.workflow }}-${{ github.workflow == 'CI' && github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'CI' }}
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # Supersede older commits on this ref. Required release jobs are isolated.
+    concurrency:
+      group: test-${{ github.workflow }}-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: ${{ github.workflow == 'CI' }}
     strategy:
       fail-fast: false
       matrix:

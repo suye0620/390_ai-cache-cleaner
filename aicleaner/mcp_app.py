@@ -47,7 +47,32 @@ header b::before {content:"▙ "; color:var(--accent)}
 #status, .note, .branch {font-size:12px; color:var(--dim); overflow-wrap:anywhere}
 #status[aria-busy=true] {color:var(--accent)}
 #status[data-error=true] {color:var(--danger)}
-#refresh {margin-left:auto}
+#refresh, #stop {margin-left:auto}
+#stop {color:var(--ink); border-color:var(--accent)}
+#badge {background:var(--sheet); padding:3px 6px; border-radius:3px}
+#progress {margin-top:7px; font:12px/1.6 var(--code); color:var(--dim)}
+#measurement {display:flex; align-items:baseline; gap:9px}
+#step {flex:1; color:var(--ink); overflow-wrap:anywhere}
+#percent {color:var(--accent); font-weight:600}
+#track {position:relative; height:5px; background:color-mix(in oklab,var(--dim) 18%,transparent);
+  margin-top:5px; overflow:hidden; border-radius:4px}
+#bar {width:0; height:100%; border-radius:inherit; background:var(--accent); transition:width .18s ease-out}
+#track.wait::after {content:""; position:absolute; inset:0; background:var(--accent); width:34%;
+  transform:translateX(-110%); animation:loading .2s linear}
+#track.fallback::after {animation:loading 1.4s linear infinite}
+@keyframes loading {to {transform:translateX(310%)}}
+@media (prefers-reduced-motion: reduce) {
+  #track.wait::after {transform:none; width:100%; background:repeating-linear-gradient(120deg,var(--accent) 0 4px,transparent 4px 10px)}
+}
+#issues {color:var(--p2); font-size:12px; max-height:84px; overflow:auto}
+#issues div {margin-top:5px}
+#map.skeleton {display:grid; grid-template-columns:45fr 30fr 25fr; grid-template-rows:3fr 2fr;
+  gap:3px; background:var(--paper)}
+.skeleton i {background:color-mix(in oklab,var(--dim) 9%,var(--sheet)); border:var(--hair)}
+.skeleton i:first-child {grid-row:span 2}
+#explorer :is(#map,.row) button:disabled {opacity:1}
+#explorer :is(#map,.row) button.cached {opacity:.55}
+#map button.cached b {color:var(--ink)}
 #scopes {display:flex; flex-wrap:wrap; gap:5px; margin-top:10px}
 #scopes div {flex:1 1 124px; padding:7px 9px; background:var(--sheet); border-left:2px solid var(--accent)}
 #scopes small {display:block; color:var(--dim); font-size:11px}
@@ -59,7 +84,7 @@ button:focus-visible {outline-offset:-2px}
 #stats div {padding:8px 4px; font-size:11px; color:var(--tone,var(--dim))}
 #stats b {display:block; color:var(--ink); font-size:clamp(12px,2.4vw,16px); overflow-wrap:anywhere}
 nav {font-size:12px}
-#map {position:relative; height:clamp(150px,34vw,260px); overflow:hidden; background:var(--sheet)}
+#map {position:relative; height:clamp(150px,34vw,212px); overflow:hidden; background:var(--sheet)}
 #map button {container-type:size; position:absolute; overflow:hidden; white-space:nowrap; text-align:left; border-radius:0;
   background:color-mix(in oklab,var(--tone) 18%,var(--sheet)); box-shadow:inset 0 0 0 1px var(--paper)}
 #map button:is(:hover,:focus-visible) {outline:2px solid var(--tone); outline-offset:-2px; color:var(--ink)}
@@ -104,15 +129,27 @@ footer small {display:block; font-size:11px}
 <body>
 <fieldset id="controls" disabled>
   <header>
-    <b>PRUNE</b><span role="status" id="status">Connecting…</span>
-    <button id="refresh" title="重新扫描">↻ Refresh scan</button>
+    <b>PRUNE</b><span role="status" id="status">正在连接…</span>
+    <span id="badge" class="note" hidden></span>
+    <button id="stop" hidden>停止</button>
+    <button id="refresh">↻ 重新扫描</button>
   </header>
+  <section id="progress">
+    <div id="measurement">
+      <span id="step">正在准备扫描…</span><span id="percent"></span><span id="elapsed">0.0 s</span>
+    </div>
+    <div id="track" role="progressbar" aria-labelledby="step" class="wait" aria-valuemin="0" aria-valuemax="100">
+      <div id="bar"></div>
+    </div>
+  </section>
+  <div id="issues" aria-live="polite"></div>
+  <fieldset id="explorer">
   <section id="scopes" aria-label="实时空间占用" aria-live="polite"></section>
   <section id="stats" aria-label="总占用及各优先级可清理量">
-    <div>Total<b>—</b></div>
-    <div style="--tone:var(--p1)">P1 Safe<b>—</b></div>
-    <div style="--tone:var(--p2)">P2 Advised<b>—</b></div>
-    <div style="--tone:var(--p3)">P3 Cautious<b>—</b></div>
+    <div>Total<b>···</b></div>
+    <div style="--tone:var(--p1)">P1 Safe<b>···</b></div>
+    <div style="--tone:var(--p2)">P2 Advised<b>···</b></div>
+    <div style="--tone:var(--p3)">P3 Cautious<b>···</b></div>
   </section>
   <nav aria-label="视图">
     <button id="block" aria-pressed="true">▓ BLOCK</button>
@@ -122,7 +159,9 @@ footer small {display:block; font-size:11px}
     <button id="artifacts" hidden>Artifacts</button>
   </nav>
   <div id="caption" class="note">等待扫描结果…</div>
-  <div id="map" aria-label="按总占用排列的方块图" hidden></div>
+  <div id="map" class="skeleton" aria-label="按总占用排列的方块图">
+    <i></i><i></i><i></i><i></i><i></i>
+  </div>
   <section id="detail" aria-live="polite" hidden>
     <button id="close" aria-label="关闭详情">×</button>
     <div id="info"></div>
@@ -134,6 +173,7 @@ footer small {display:block; font-size:11px}
   </footer>
   <code id="url" hidden></code>
   <section id="plan" aria-live="polite" hidden></section>
+  </fieldset>
 </fieldset>
 <script>
 'use strict';
@@ -148,6 +188,19 @@ function status(text, busy = false, error = false) {
   $('status').textContent = text;
   $('status').setAttribute('aria-busy', busy);
   $('status').dataset.error = error;
+}
+let zh = true;
+const tr = (cn, en) => zh ? cn : en;
+function locale(lang) {
+  zh = /^zh/i.test(lang);
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  $('refresh').textContent = tr('↻ 重新扫描', '↻ Rescan');
+  $('stop').textContent = tr('停止', 'Stop');
+  if (!ready) {
+    status(tr('正在连接…', 'Connecting…'));
+    $('step').textContent = tr('正在准备扫描…', 'Preparing scan…');
+    $('caption').textContent = tr('等待扫描结果…', 'Waiting for results…');
+  }
 }
 function fail(err) { status(err.message || '操作失败', false, true); }
 
@@ -168,6 +221,7 @@ function rpc(method, params) {
 }
 function context(update) {
   const root = document.documentElement;
+  if (update.locale) locale(update.locale);
   if (update.theme) root.dataset.theme = update.theme;
   if (update.displayMode) mode = update.displayMode;
   for (const [key, value] of Object.entries(update.styles?.variables || {})) {
@@ -197,24 +251,28 @@ window.addEventListener('message', event => {
   switch (method) {
     case 'ping': send({id, result:{}}); break;
     case 'ui/resource-teardown':
+      stopScan();
       ready = false;
       observer.disconnect();
       send({id, result:{}});
       break;
     case 'ui/notifications/host-context-changed': context(params); break;
     case 'ui/notifications/tool-input':
+      stopScan();
       selected.clear();
       selectionChanged();
       for (const box of document.querySelectorAll('#list input')) box.checked = false;
       $('controls').disabled = true;
-      status('░▒▓ Scanning…', true);
+      status(tr('正在读取…', 'Loading…'), true);
       break;
     case 'ui/notifications/tool-cancelled':
       $('controls').disabled = false;
-      status('已取消');
+      stopScan();
+      status(tr('已取消', 'Cancelled'));
       break;
     case 'ui/notifications/tool-result':
       $('controls').disabled = false;
+      stopScan();
       try { render(dataOf(params)); } catch (e) { fail(e); }
       break;
   }
@@ -271,6 +329,7 @@ function switchView(next) {
   }
   $('detail').hidden = true;
   $('map').hidden = view !== 'block' || !scan?.items.length;
+  $('map').classList.remove('skeleton');
   $('map').replaceChildren();
   $('list').replaceChildren();
   $('list').scrollTop = 0;
@@ -285,6 +344,7 @@ function inspect(item) {
 }
 function ruleButton(item) {
   const button = el('button', '');
+  if (item.cached) { button.className = 'cached'; button.disabled = true; }
   button.title = [item.tool_name, item.name, 'P' + item.priority, item.total_human].join(' · ');
   button.setAttribute('aria-label', button.title);
   button.style.setProperty('--tone', 'var(--p' + item.priority + ')');
@@ -297,7 +357,7 @@ function tiles(items, left = 0, top = 0, width = 100, height = 100) {
   if (items.length === 1) {
     const item = items[0], tile = ruleButton(item);
     Object.assign(tile.style, {left:left+'%', top:top+'%', width:width+'%', height:height+'%'});
-    tile.append(el('b', 'P' + item.priority + ' · ' + item.total_human),
+    tile.append(el('b', (item.cached ? '' : 'P' + item.priority + ' · ') + item.total_human),
                 el('span', item.tool_name), el('span', item.name));
     $('map').append(tile);
     return;
@@ -333,7 +393,7 @@ function ruleRow(item, branch) {
   }
   const button = ruleButton(item);
   const title = (branch ? '' : item.tool_name + ' / ') + item.name + (item.running ? ' · 运行中' : '');
-  button.append(el('span', 'P' + item.priority, 'priority'), el('span', title, 'name'),
+  button.append(el('span', item.cached ? '…' : 'P' + item.priority, 'priority'), el('span', title, 'name'),
                 el('span', item.total_human, 'size'));
   row.append(button);
   $('list').append(row);
@@ -350,8 +410,9 @@ function showMap(next) {
   stats[0].textContent = summary.total_human;
   for (let p = 1; p <= 3; p++) stats[p].textContent = summary.by_priority[p].cleanable_human;
   $('caption').textContent = items.length
-    ? '按占用显示 ' + items.length + '/' + summary.matched_items + ' 项 · 点击检视，勾选预览 · P1–P3 为可清理量'
-    : '没有匹配项';
+    ? tr('按占用显示 ' + items.length + '/' + summary.matched_items + ' 项 · 点击检视，勾选预览 · P1–P3 为可清理量',
+         items.length + '/' + summary.matched_items + ' items · Click to inspect, select to preview · P1–P3 show reclaimable bytes')
+    : tr('没有匹配项', 'No matching items');
   const ranked = [...items].sort((a, b) => b.total_bytes - a.total_bytes);
   if (view === 'block') {
     tiles(ranked.filter(item => item.total_bytes > 0));
@@ -386,6 +447,7 @@ function showDetail({rule, stats, age_breakdown = [], preview}) {
   for (const path of (paths?.length ? paths : rule.paths || []).slice(0, 10)) info.append(el('code', path));
   $('detail').hidden = false;
   $('detail').scrollTop = 0;
+  $('detail').scrollIntoView({block:'nearest'});
 }
 function entry(name, meta) {
   const row = el('article', '');
@@ -406,10 +468,18 @@ function showScopes(data) {
 }
 function render(data) {
   const s = data.summary;
-  status('只读 · Read only');
+  if (data.phase === 'pending') {
+    if (data.ui_url) showUrl(data.ui_url);
+    refresh(data);
+    return;
+  }
+  if (!active && !scan) $('progress').hidden = true;
+  status(tr('只读', 'Read only'));
   switch (data.action) {
     case 'scan':
+      $('badge').hidden = true;
       scan = data;
+      filters = data.filters || filters;
       showScopes(data);
       selected.clear();
       selectionChanged();
@@ -462,10 +532,168 @@ function render(data) {
     default: throw new Error('此结果不支持可视化');
   }
 }
-function refresh() {
-  call('scan_ai_caches', scan?.filters || {fast:true, limit:30}, '░▒▓ Scanning…');
+// Each refresh owns its responses and timers. Stopping drops the in-flight
+// result and prevents the next call, without pretending to interrupt host I/O.
+let active, filters = {fast:true, limit:30};
+function size(n) {
+  let i = 0;
+  while (n >= 1024 && i < 4) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n) + ' ' + ['B','KB','MB','GB','TB'][i];
 }
-$('refresh').onclick = refresh;
+function progress(job, name) {
+  const pct = job.total ? Math.floor(job.done * 100 / job.total) : 100;
+  const text = [tr('正在扫描 ', 'Scanning ') + job.done + ' / ' + job.total, name,
+                tr('已发现 ', 'Found ') + size(job.bytes)].filter(Boolean);
+  $('step').textContent = text.join(' · ');
+  $('percent').textContent = pct + '%';
+  $('track').className = '';
+  $('track').setAttribute('aria-valuenow', pct);
+  $('bar').style.width = pct + '%';
+}
+function paint(job) {
+  const items = [...job.rows.values()].flat();
+  if (!items.length && active && job.done < job.total) return;
+  const sum = (rows, key) => rows.reduce((n, r) => n + (r[key] || 0), 0);
+  const scope = rows => ({
+    total_human:size(sum(rows, 'total_bytes')),
+    safe_human:size(sum(rows.filter(r => r.priority === 1), 'cleanable_bytes') + sum(rows, 'safe_bytes'))
+  });
+  const by_priority = {};
+  for (const p of [1,2,3]) {
+    const clean = sum(items.filter(r => r.priority === p), 'cleanable_bytes');
+    by_priority[p] = {cleanable_human:size(clean + (p === 1 ? sum(items, 'safe_bytes') : 0))};
+  }
+  scan = {items, filters, summary:{matched_items:items.length, by_priority, ...scope(items)}};
+  const known = items.filter(r => r.tool !== 'unknown');
+  const tool = job.units.find(u => u.id === job.harness);
+  const complete = job.done === job.total && !$('issues').childElementCount;
+  const all = job.full && scope(known);
+  if (all && !complete && (!active || job.done === job.total)) all.name = tr('部分结果', 'Partial');
+  showScopes({session:job.session, all,
+              harness:tool && {name:tool.name, ...scope(known.filter(r => r.tool === tool.id))}});
+  showMap(view === 'ascii' ? view : 'block');
+  $('badge').hidden = !items.some(r => r.cached);
+  job.painted = performance.now();
+}
+function reset(job) {
+  clearInterval(job.clock);
+  active = null;
+  $('stop').hidden = true;
+  $('refresh').hidden = false;
+  $('explorer').disabled = false;
+  $('track').className = '';
+}
+function stopScan() {
+  if (!active) return;
+  const job = active;
+  reset(job);
+  if (!job.single && job.done) paint(job);
+  $('badge').textContent = tr('含缓存', 'Includes cached data');
+  $('step').textContent = tr('已停止 · 已发现 ', 'Stopped · Found ') + size(job.bytes);
+  status(tr('已停止', 'Stopped'));
+}
+function tool(name, args) {
+  return rpc('tools/call', {name, arguments:args}).then(dataOf);
+}
+function cached(job, data) {
+  if (!data.snapshot?.length) return;
+  const minutes = Math.max(0, Math.floor((Date.now() / 1000 - data.cached_at) / 60));
+  $('badge').textContent = tr('缓存于 ' + (minutes ? minutes + ' 分钟前' : '刚刚') + ' · 正在刷新',
+                              'Cached ' + (minutes ? minutes + ' min ago' : 'just now') + ' · Refreshing');
+  for (const row of data.snapshot) {
+    job.rows.set(row.key, [{...row, tool:row.key, tool_name:row.name, name:tr('缓存占用', 'Cached size'),
+                            cached:true, priority:4, mode:'keep', total_human:size(row.total_bytes)}]);
+  }
+  paint(job);
+  showScopes(data);
+}
+async function refresh(data = {}) {
+  stopScan();
+  filters = data.filters || filters;
+  // A filtered scan_ai_caches result must not widen its scope on refresh.
+  const single = !hostCapabilities.serverTools || filters.min_size || filters.verbose ||
+    ['priorities','exclude_rules','exclude_tools'].some(k => filters[k]);
+  const job = active = {single, rows:new Map(), units:data.units || [], total:data.units?.length || 0,
+                        done:0, bytes:0, painted:-Infinity, session:data.session};
+  const start = performance.now();
+  function elapsed() { $('elapsed').textContent = ((performance.now() - start) / 1000).toFixed(1) + ' s'; }
+  job.clock = setInterval(elapsed, 200);
+  elapsed();
+  selected.clear();
+  selectionChanged();
+  $('detail').hidden = true;
+  $('explorer').disabled = true;
+  $('issues').replaceChildren();
+  $('refresh').hidden = true;
+  $('stop').hidden = $('progress').hidden = false;
+  $('badge').hidden = true;
+  $('percent').textContent = '';
+  $('bar').style.width = '0%';
+  $('track').removeAttribute('aria-valuenow');
+  $('track').className = single ? 'wait fallback' : 'wait';
+  status(tr('只读', 'Read only'), true);
+  $('step').textContent = single
+    ? tr('正在一次性扫描 · 当前模式不提供分项进度', 'Scanning in one pass · Per-tool progress unavailable')
+    : tr('正在获取扫描计划…', 'Loading scan plan…');
+  try {
+    cached(job, data);
+    if (single) {
+      const result = await tool('scan_ai_caches', filters);
+      if (job !== active) return;
+      render(result);
+      job.bytes = result.summary.total_bytes;
+      job.total = job.done = 1;
+    } else {
+      const fast = filters.fast ?? false;
+      const args = {fast};
+      for (const key of ['tools','harness','current_session']) {
+        if (filters[key]) args[key] = filters[key];
+      }
+      const plan = await tool('app_scan_plan', args);
+      if (job !== active) return;
+      Object.assign(job, plan, {total:plan.units.length});
+      for (const unit of job.units) {
+        const name = zh ? unit.name : unit.name_en || unit.name;
+        progress(job, name);
+        try {
+          const part = await tool('app_scan_unit', {unit:unit.id, fast, scan_id:plan.scan_id});
+          if (job !== active) return;
+          job.rows.set(unit.id, part.items);
+          job.bytes += part.total_bytes;
+          if (part.session) job.session = part.session;
+          if (part.permission_required) {
+            $('issues').append(el('div', name + ' · ' + tr('权限不足。' + part.grant_hint,
+              'Access denied. Check read permission for this tool’s folder in system settings, then retry.')));
+          }
+        } catch (e) {
+          if (job !== active) return;
+          job.rows.delete(unit.id);
+          $('issues').append(el('div', name + ' · ' + e.message));
+        }
+        job.done++;
+        if (job.done < job.total && performance.now() - job.painted >= 250) paint(job);
+      }
+      const delay = 250 - (performance.now() - job.painted);
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      if (job !== active) return;
+      paint(job);
+    }
+    progress(job);
+    const count = $('issues').childElementCount;
+    const label = count ? tr(count + ' 项需复核', count + ' need review') : tr('扫描完成', 'Scan complete');
+    $('step').textContent = label + ' · ' + job.done + ' / ' + job.total + ' · ' + size(job.bytes);
+    status(tr('只读', 'Read only'));
+  } catch (e) {
+    if (job !== active) return;
+    $('step').textContent = tr('扫描未完成，可重新扫描', 'Scan incomplete. Rescan to retry.');
+    $('badge').textContent = tr('缓存', 'Cached');
+    fail(e);
+  } finally {
+    if (job === active) { elapsed(); reset(job); }
+  }
+}
+$('refresh').onclick = () => refresh();
+$('stop').onclick = stopScan;
 $('block').onclick = () => showMap('block');
 $('ascii').onclick = () => showMap('ascii');
 $('close').onclick = () => { $('detail').hidden = true; };
@@ -485,6 +713,7 @@ async function initialize() {
     appCapabilities:{availableDisplayModes:['inline']}
   });
   hostCapabilities = result.hostCapabilities || {};
+  locale(navigator.language);
   context(result.hostContext || {});
   send({method:'ui/notifications/initialized', params:{}});
   ready = true;

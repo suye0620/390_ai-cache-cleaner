@@ -3,10 +3,12 @@ import io
 import json
 import os
 import shlex
+import struct
 import subprocess
 import sys
 import unittest
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree
@@ -20,6 +22,7 @@ REPO = "https://github.com/yoyo-wu98/390_ai-cache-cleaner"
 HOMEPAGE = "https://yoyo-wu98.github.io/tools/prune.html"
 MANIFESTS = ("plugin.json", "mcp_config.json", ".mcp.json", ".claude-plugin/plugin.json",
              ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
+             ".agents/plugins/marketplace.json", ".codex-plugin/mcp.json",
              "commands/prune.md", "rules/prune.mdc", "rules/AGENTS.md", "assets/logo.svg")
 
 
@@ -68,8 +71,24 @@ class TestNativePlugins(FakeHome):
                                               "source": "./", "strict": True}])
         for plugin in (codex, cursor):
             self.assertEqual(plugin["skills"], "./skills/")
-            self.assertEqual(plugin["mcpServers"], "./.mcp.json")
+        self.assertEqual(cursor["mcpServers"], "./.mcp.json")
         self.assertEqual((cursor["commands"], cursor["rules"]), ("./commands/", "./rules/"))
+        market = read(PROJECT / ".agents/plugins/marketplace.json")
+        self.assertEqual(market["name"], "prune-marketplace")
+        self.assertEqual(market["plugins"], [{
+            "name": "prune", "source": {"source": "local", "path": "./"},
+            "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+            "category": "Developer Tools"}])
+        self.assertEqual(codex["license"], "MIT")
+        self.assertTrue(codex["keywords"])
+        ui = codex["interface"]
+        self.assertEqual(ui["displayName"], "Prune")
+        self.assertEqual(len(ui["defaultPrompt"]), 3)
+        png = (PROJECT / ui["logo"]).read_bytes()
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(struct.unpack(">II", png[16:24]), (512, 512))
+        self.assertEqual(read(PROJECT / codex["mcpServers"]), {"mcpServers": {"prune": {
+            "command": "python3", "args": ["./app.py", "--mcp"], "cwd": "."}}})
 
     def test_mcp_paths_and_safety_rules(self):
         for name, variable in (("mcp_config.json", "PLUGIN_ROOT"), (".mcp.json", "CLAUDE_PLUGIN_ROOT")):
@@ -113,7 +132,8 @@ class TestNativePlugins(FakeHome):
                                 cwd=self.root, check=True, capture_output=True, timeout=30)
         self.assertEqual(result.stderr, b"")
         tools = json.loads(result.stdout)["result"]["tools"]
-        self.assertEqual(len(tools), 12)
+        visible = [t for t in tools if t.get("_meta", {}).get("ui", {}).get("visibility") != ["app"]]
+        self.assertEqual(len(visible), 12)
         self.assertIn("open_prune_ui", {t["name"] for t in tools})
 
     def test_antigravity_self_contained_never_reads_gemini_config(self):
@@ -288,9 +308,129 @@ class TestHarnesses(FakeHome):
                         self.assertEqual(original, self.snapshot())
                 original = '# header\n[mcp_servers.other]\ncommand = "a#b"\n'
                 put(self.codex, original)
-                self.assertEqual(install_harnesses("codex", apply=True)["status"], "ok")
-                self.assertEqual(uninstall_harnesses("codex", apply=True)["status"], "ok")
+                for fn in (install_harnesses, uninstall_harnesses):
+                    result = fn("codex", apply=True)
+                    self.assertEqual(result["status"], "ok", result)
                 self.assertEqual(self.codex.read_bytes(), original.encode())
+
+    def test_codex_backup_names_when_clock_does_not_advance(self):
+        put(self.codex, 'model = "test"\n')
+        backups = []
+        with patch.object(harness, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 31, tzinfo=timezone.utc)
+            for fn in (install_harnesses, uninstall_harnesses, install_harnesses):
+                before = self.codex.read_bytes()
+                result = fn("codex", apply=True)
+                self.assertEqual(result["status"], "ok", result)
+                backup = Path(result["results"][0]["backup"])
+                self.assertNotIn(backup, backups)
+                self.assertEqual(backup.read_bytes(), before)
+                backups.append(backup)
+        self.assertEqual(set(self.codex.parent.glob("*.prune.bak")), set(backups))
+
+    def test_windows_replace_retries_only_transient_permission_errors(self):
+        put(self.codex, "# original\n")
+        replace = os.replace
+        tries = []
+
+        def transient(src, dest):
+            tries.append(dest)
+            if len(tries) < 3:
+                raise PermissionError("sharing violation")
+            return replace(src, dest)
+
+        with patch.object(sys, "platform", "win32"), patch("time.sleep") as sleep, \
+                patch("os.replace", side_effect=transient):
+            result = install_harnesses("codex", apply=True)
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(len(tries), 3)
+            self.assertEqual(sleep.call_count, 2)
+            sleep.assert_called_with(0.05)
+        before = self.codex.read_bytes()
+        with patch.object(sys, "platform", "win32"), patch("time.sleep"), \
+                patch("os.replace", side_effect=PermissionError("sharing violation")) as fail:
+            result = uninstall_harnesses("codex", apply=True)
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(fail.call_count, 5)
+            self.assertIn("sharing violation", result["results"][0]["error"])
+            self.assertEqual(self.codex.read_bytes(), before)
+
+    def test_codex_plugin_dry_run_migrate_and_reverse(self):
+        from aicleaner import _harness_toml
+
+        put(self.codex, '# preserve\nmodel = "test"\n')
+        install_harnesses("codex", apply=True)  # legacy fallback
+        before = self.snapshot()
+        marker = ('[marketplaces.prune-marketplace]\nsource_type = "local"\n'
+                  f'source = {json.dumps(str(PROJECT))}\n[plugins."prune@prune-marketplace"]\nenabled = true\n')
+
+        def invoke(cmd, **kwargs):
+            self.assertEqual(kwargs["env"]["CODEX_HOME"], str(self.codex.parent))
+            if cmd[2] == "add":
+                put(self.codex, self.codex.read_bytes().decode() + marker)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        expected = [["mock-codex", "plugin", "marketplace", "add", str(PROJECT)],
+                    ["mock-codex", "plugin", "add", "prune@prune-marketplace"]]
+        with patch.object(harness, "_codex_cli", return_value="mock-codex"), \
+                patch.object(harness, "_marketplace_source", return_value=PROJECT), \
+                patch("subprocess.run", side_effect=invoke) as run:
+            row, = install_harnesses("codex")["results"]
+            self.assertEqual(row["commands"], expected)
+            run.assert_not_called()
+            self.assertEqual(self.snapshot(), before)
+            result = install_harnesses("codex", apply=True)
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual([call.args[0] for call in run.call_args_list], expected)
+            self.assertEqual(self.codex.read_bytes().decode(), '# preserve\nmodel = "test"\n' + marker)
+            run.reset_mock()
+            expected = [["mock-codex", "plugin", "remove", "prune@prune-marketplace"],
+                        ["mock-codex", "plugin", "marketplace", "remove", "prune-marketplace"]]
+            with patch.object(_harness_toml, "tomllib", None):
+                self.assertEqual(uninstall_harnesses("codex")["results"][0]["commands"], expected)
+            result = uninstall_harnesses("codex", apply=True)
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual([call.args[0] for call in run.call_args_list], expected)
+
+    def test_codex_plugin_failure_and_custom_config(self):
+        install_harnesses("codex", apply=True)
+        original = self.codex.read_bytes()
+        with patch.object(harness, "_codex_cli", return_value="mock-codex"), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 1, stderr=b"marketplace unavailable")
+            result = install_harnesses("codex", apply=True)
+            self.assertEqual(result["status"], "error")
+            self.assertIn("marketplace unavailable", result["results"][0]["error"])
+            self.assertEqual(self.codex.read_bytes(), original)
+            run.return_value = subprocess.CompletedProcess([], 0)
+            custom = '[mcp_servers.prune]\ncommand = "custom"\nargs = ["my-server"]\n'
+            put(self.codex, custom)
+            for fn in (install_harnesses, uninstall_harnesses):
+                result = fn("codex", apply=True)
+                self.assertEqual(result["status"], "ok", result)
+                self.assertEqual(self.codex.read_bytes(), custom.encode())
+            put(self.codex, '[marketplaces.prune-marketplace]\nsource_type = "git"\n')
+            run.reset_mock()
+            self.assertEqual(install_harnesses("codex", apply=True)["status"], "error")
+            run.assert_not_called()
+
+    def test_codex_staged_marketplace_has_no_checkout_state(self):
+        destination = self.codex.parent / "prune" / "marketplace"
+        with patch.object(harness, "_codex_cli", return_value="mock-codex"), \
+                patch.object(sys, "frozen", True, create=True), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0)
+            row, = install_harnesses("codex")["results"]
+            self.assertEqual(row["commands"][0][-1], str(destination))
+            self.assertFalse(destination.exists())
+            result = install_harnesses("codex", apply=True)
+            self.assertEqual(result["status"], "ok", result)
+            for name in (".codex-plugin/mcp.json", ".agents/plugins/marketplace.json",
+                         "assets/icon.png", "aicleaner/cli.py", "app.py"):
+                self.assertEqual((destination / name).read_bytes(), (PROJECT / name).read_bytes())
+            for name in (".git", "build", "dist", ".codex-home", "demo_home"):
+                self.assertFalse((destination / name).exists())
+            result = uninstall_harnesses("codex", apply=True)
+            self.assertEqual(result["status"], "ok", result)
+            self.assertFalse(destination.exists())
 
     def test_links_and_parent_links_refused(self):
         target = Path(self.root, "other")
@@ -310,6 +450,11 @@ class TestHarnesses(FakeHome):
             self.assertEqual(before, self.snapshot())
 
     def test_command_resolution(self):
+        self.assertIsNone(harness._codex_cli(self.codex.parent))
+        with patch.dict(os.environ, HOME=self.home, CODEX_HOME=str(self.codex.parent)), \
+                patch.object(sys, "platform", "darwin"), patch.object(Path, "is_file", return_value=False), \
+                patch("shutil.which", return_value="/usr/local/bin/codex"):
+            self.assertIsNone(harness._codex_cli(self.codex.parent))
         with patch.object(sys, "frozen", True, create=True):
             self.assertEqual(harness._mcp_command(), [sys.executable, "--mcp"])
         with patch("shutil.which", return_value="/bin/prune-mcp"):
