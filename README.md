@@ -66,7 +66,7 @@ python3 app.py --report
 | Claude Code · `cc_downloads` | 2 / 14 天 | 临时下载及中间文件 |
 | Claude Code · `cc_plans` | 3 / 30 天 | 历史计划草稿 |
 
-**自定义目录**仅在显式指定后扫描。顶栏「产物审计」→ 填写本地输出目录、天数和分类 → 扫描 → 核对替代版本、原因、修改时间和体积 → 勾选单项或全选 → 核对所选项 → 二次确认回收。默认不勾选文件，整个目录算一项。Web 只支持回收，回执分别列出移入量、已释放量、失败和拦截。
+**自定义目录**仅在显式指定后扫描。顶栏「产物审计」→「目录审计」→ 填写本地输出目录、天数和分类 → 扫描 → 核对替代版本、原因、修改时间和体积 → 勾选单项或全选 → 核对所选项 → 二次确认回收。默认不勾选文件，整个目录算一项。Web 只支持回收，回执分别列出移入量、已释放量、失败和拦截。
 
 命令行示例（将目录和相对路径替换为实际值）：
 
@@ -84,6 +84,45 @@ python3 app.py --apply PLAN_ID --confirm TOKEN --format agent
 - 默认向下扫描 6 层。拒绝系统根、系统目录、主目录本身及链接根；跳过链接、版本库元数据、`node_modules`、虚拟环境和受保护内容。模拟模式只能检查 `AICLEAN_FAKE_ROOT` 内的子目录。文件名和时间不能证明文件无用，尤其要核实补丁、附件和整目录内容。
 - `--kind` 和 `--select` 可重复，路径用扫描返回的 `rel_path`（分隔符 `/`）。`--limit` 默认展示 30 项，0 不限；保存计划不允许非零展示上限。**省略精选路径将为全部符合条件的候选生成计划**。产物不支持 `--yes`，默认回收；只有单独明确授权后才能以 `--mode delete` 创建永久删除计划。
 - 计划只保存已识别的选择、条件及校验信息，有效期 30 分钟。执行前重扫，不追加新候选；目标、保留文件或目录内容变化时拦截对应项。请先停止写入并退出相关软件，自定义目录无法推断所属进程。
+
+## 全部会话产物与聊天记录 Review
+
+打开「产物审计」→「全部会话产物」。**列表只看文件元数据，不打开聊天记录。** 可按工具筛选、按中间产物或总占用排序，展开查看成果与中间产物。只想清理草稿时，无需授权 Review。
+
+| 工具 | 会话来源 | 关联的中间产物 |
+| --- | --- | --- |
+| Antigravity | `brain/<会话 ID>` 下的 `transcript*.jsonl` | 会话内草稿、系统日志、临时媒体、浏览器沙盒与证据、`*.resolved.*` 修订；不含顶层 scratch 项目 |
+| Claude Code | `projects/<项目>/<ID>.jsonl` | 同名子目录、文件历史和待办；保留项目 `memory/` |
+| Codex | `sessions`、`archived_sessions` 下的 JSONL / JSONL.ZST | 能唯一匹配 ID 的差异快照、Shell 快照 |
+| Cline / Roo Code / Kilo Code | VS Code、Cursor、Windsurf、Trae、Kiro、Qoder、Antigravity 的扩展任务 | 同一扩展、同一任务 ID 的检查点 |
+
+### 列表与授权
+
+```sh
+python3 app.py --sessions --limit 0 --format agent
+python3 app.py --sessions --tool codex --age 14 --min-size 1MB --format agent-md
+python3 app.py --sessions --review --session-key KEY --format agent
+```
+
+用列表返回的 `key` 替换 `KEY`，可重复传 `--session-key`。列表和 Review 默认分别返回 30、15 项；`--limit 0` 不限。`--age` 指最少未活动天数，`--min-size` 按总占用筛选。支持 `text`、`json`、`agent`、`agent-md`。
+
+- **需授权**：跨会话读取前返回 `consent_required`（CLI 退出码 3）。核对 `pending_consent_sessions` 和 `consent_prompt`，用户同意后才对相同范围加 `--read-transcripts`。仅以真实当前 ID 设置 `--current-session ID` 或 `AICLEAN_CURRENT_SESSION`（标记 OWN），勿用其他会话 ID 代替。
+- **无系统权限**：`permission_required` 会列明原因及 `grant_hint`。请由用户在系统设置或受控沙盒中授予相应目录的必要权限后重试；同意 Review 不会改变系统权限。
+- **Web**：核对授权栏显示的范围后点击「授权并 Review 聊天记录」。已勾选时只评估所选项，未勾选时评估当前筛选可访问的会话。授权仅限本次读取。
+
+Review 只读抽样，列出首条需求、最近需求与回复、轮次和脱敏次数。大文件取首尾各 128 KiB；Python 3.14 可用标准库 `compression.zstd` 抽样压缩日志头部，缺少支持时仅按元数据评估。轮次是样本计数，注意 `note` 和 `digest.truncated`。摘录输出前将常见 API Key、Token、Bearer、密码字段和私钥块替换为 `[REDACTED]`。项目名、业务内容等仍可能敏感，分享前请复核。
+
+重要性分低、中、高，依据活跃时间、成果数量、会话轮次和中间产物占比等给出理由。**评分仅供核对，读取授权不包含清理授权。**
+
+### 单独确认清理
+
+```sh
+python3 app.py --sessions --session-key KEY --save-plan --scope intermediates --mode recycle --format agent
+```
+
+会话计划仅接受明确的会话键，不沿用列表筛选条件。默认仅回收中间产物，保留聊天记录和最终成果。仅在明确要求连同聊天记录一起处理时指定高风险的 `--scope all`；仍保护最终成果、记忆、配置和 Codex 数据库。退出目标软件，核对预览并另行确认后，用 `python3 app.py --apply PLAN_ID --confirm TOKEN --format agent` 执行。执行前重扫，指纹变化会拦截。Web 界面只提供「仅回收所选中间产物」，需二次确认。
+
+本地 HTTP：`POST /api/sessions/list`、`/api/sessions/review`、`/api/sessions/clean` 均校验 Host、X-Token 并共享忙锁。Review 必须显式提交布尔值 `consent_read_transcripts: true`，否则返回 403。清理接口会创建并执行一次性计划，只接受非空 `session_keys`、`scope`（默认 `intermediates`，`all` 含聊天记录）、回收模式及可选指纹；请在确认后才调用。
 
 ## 先试用演示目录
 
@@ -118,7 +157,7 @@ python3 app.py --fake-root demo_home --clean --tool codex --priority 1 --age 30 
 
 - `--clean` 默认只预览；未指定规则或级别时只选 1 级。显式 `--rule` 可选择 1–3 级，4、5 级不能清理。支持时间筛选时，`--rule ID:天数` 优先于 `--age DAYS`，其次用规则默认值；`0` 表示不限时间。
 - `--clean --yes` 直接执行，`--apply` 执行已确认的计划。默认 `--mode recycle`；`--mode delete` 会永久删除，无法撤销。
-- 退出码：`0` 成功，`1` 部分失败或有拦截，`2` 参数错误，`3` 计划无效、过期或目标软件仍在运行。
+- 退出码：`0` 成功，`1` 部分失败或有拦截，`2` 参数错误，`3` 需授权、计划无效、过期或目标软件仍在运行。
 
 ## 给 AI Agent 调用（CLI / Skill / MCP）
 
@@ -153,14 +192,17 @@ python3 app.py --apply <plan_id> --confirm <confirm_token> --format agent
 {"command": "python3", "args": ["app.py", "--mcp"]}
 ```
 
-内置规则先用 `scan_ai_caches`、`inspect_cache_rule`，再用 `plan_cache_clean` 预览；用 `check_running_ai_tools` 复查进程。自定义目录使用以下两个只读工具：
+MCP 共 10 个工具。内置规则先用 `scan_ai_caches`、`inspect_cache_rule`，再用 `plan_cache_clean` 预览；用 `check_running_ai_tools` 复查进程。自定义目录和会话使用以下只读工具：
 
 | MCP 工具 | 参数示例 |
 | --- | --- |
 | `scan_stale_artifacts` | `{"directory":"./output","min_age_days":7,"kinds":["old_version"],"min_size":"1KB","limit":30}` |
 | `plan_artifact_clean` | `{"directory":"./output","min_age_days":7,"kinds":["old_version"],"rel_paths":["report_v1.md"],"mode":"recycle"}` |
+| `list_all_sessions` | `{"tools":["claude_code","codex"],"limit":30}` |
+| `review_session_transcripts` | `{"session_keys":["KEY"],"consent_read_transcripts":false}`，仅在用户同意后改为 `true` |
+| `plan_session_clean` | `{"session_keys":["KEY"],"scope":"intermediates","mode":"recycle"}` |
 
-MCP 的扫描限额和大小筛选不会自动传到计划，务必用 `rel_paths` 精选。两种计划都在用户明确确认后才调用 `apply_cache_clean`，参数为 `plan_id` 和 `confirm_token`。
+MCP 的扫描限额和大小筛选不会自动传到计划，目录用 `rel_paths`、会话用 `session_keys` 精选。三类计划都在用户明确确认后才调用 `apply_cache_clean`，参数为 `plan_id` 和 `confirm_token`。
 
 ## 能识别的工具
 

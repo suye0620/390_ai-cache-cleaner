@@ -7,11 +7,13 @@
     AICLEAN_FAKE_PLATFORM=macos python3 app.py --fake-root demo_home --browser
 """
 import argparse
+import json
 import os
 import random
 import shutil
 import sys
 import time
+from pathlib import Path
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT)
@@ -34,6 +36,33 @@ def many(base, n, size, max_age, ext=".jsonl", sub=None):
         age = random.uniform(0, max_age)
         name = f"{i:04x}{random.randint(0, 1 << 30):08x}{ext}"
         f(os.path.join(base, sub(i) if sub else "", name), size * random.uniform(0.3, 1.7), age)
+
+
+def session_examples(home):
+    """仅合成对话；可在独立临时 home 下验证，不需要重建演示目录。"""
+    def transcript(path, age, *messages):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages), encoding="utf-8")
+        t = time.time() - age * 86400
+        os.utime(path, (t, t))
+
+    home = Path(home)
+    brain = home / ".gemini/antigravity/brain/demo-session"
+    transcript(brain / ".system_generated/logs/transcript.jsonl", 1,
+               {"role": "user", "content": "请分析导出任务慢的原因，附件中的凭据已替换为 [REDACTED]。"},
+               {"role": "assistant", "content": "瓶颈在重复读取图片。改为分批加载，验证过程见 walkthrough.md。"})
+    (brain / "walkthrough.md").write_text("# 导出耗时复核\n保留分批加载前后的统计。\n", encoding="utf-8")
+    f(brain / "scratch/profile.csv", 256 * 1024, 8)
+    sid = "77336a99-d308-4225-a786-79ac3a868273"
+    transcript(home / ".claude/projects/F--work-api" / (sid + ".jsonl"), 36,
+               {"type": "user", "message": {"content": "本地请求返回 401，日志中令牌为 [REDACTED]。"}},
+               {"type": "assistant", "message": {"content": [{"type": "text", "text": "已核对模拟服务，测试通过。"}]}})
+    f(home / ".claude/file-history" / sid / "request.bak", 2 * MB, 36)
+    sid = "019cb702-7e78-77ce-8807-12d09fafb53b"
+    transcript(home / ".codex/sessions/2026/10/09" / f"rollout-2026-10-09T14-30-00-{sid}.jsonl", 8,
+               {"type": "event_msg", "payload": {"type": "user_message", "message": "请核对分页导出的总行数。"}},
+               {"type": "event_msg", "payload": {"type": "agent_message", "message": "已按主键去重，首尾页与源表一致。"}})
+    f(home / ".codex/turn-diff-snapshots" / (sid + ".diff"), MB, 8)
 
 
 def main():
@@ -124,6 +153,7 @@ def main():
     f(os.path.join(H, ".codex", "plans", "review.md"), 64 * 1024, 45)
     f(os.path.join(H, ".claude", "downloads", "sample.zip"), 3 * MB, 21)
     f(os.path.join(H, ".claude", "plans", "analysis.md"), 64 * 1024, 45)
+    session_examples(H)
     print("演示目录已生成：", ROOT)
     if not windows:
         print(f"启动前请设置环境变量 AICLEAN_FAKE_PLATFORM={platform}，并指定 --fake-root demo_home。")
