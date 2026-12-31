@@ -66,7 +66,7 @@
   color: var(--text-2);
   font-size: 11px;
 }
-.stat-label::before { content: ''; width: 7px; height: 7px; background: var(--ink); }
+.stat-label::before { content: ''; width: 7px; height: 7px; background: var(--fill); }
 .stat-num { color: var(--ink); line-height: 1.25; margin: 4px 0 2px; white-space: nowrap; }
 .stat-num b { font-size: clamp(26px, 2.4vw, 38px); font-weight: 550; letter-spacing: -.045em; }
 .stat-num span { font-size: 15px; }
@@ -154,6 +154,7 @@
 .gsize { margin-left: auto; font: 11px var(--mono); white-space: nowrap; color: var(--text-2); }
 .running { color: var(--p2); font: 11px var(--mono); }
 .tm-item {
+  --tile-text: color-mix(in oklab, var(--ink, var(--tone)) var(--tile-ink), var(--text));
   --texture: color-mix(in oklab, var(--tone) var(--etch), transparent);
   --edge: color-mix(in oklab, var(--tone) 55%, var(--panel));
   position: absolute;
@@ -161,6 +162,9 @@
   border-radius: 1px;
   background-color: color-mix(in oklab, var(--tone) var(--wash), var(--panel));
   box-shadow: inset 0 0 0 1px var(--edge);
+}
+:root[data-theme="light"] [data-color="priority"] .tm-item {
+  --edge: var(--tone);
 }
 .tm-item[data-priority="1"] { background-image: radial-gradient(var(--texture) .85px, transparent 1px); background-size: 5px 5px; }
 .tm-item[data-priority="2"] { background-image: repeating-linear-gradient(135deg, var(--texture) 0 1px, transparent 1px 6px); }
@@ -170,8 +174,17 @@
 }
 .tm-item[data-priority="4"] { background-image: repeating-linear-gradient(45deg, var(--texture) 0 2px, transparent 2px 11px); }
 .tm-item[data-priority="5"] {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13'%3E%3Cpath d='M4 6.5h5m-2.5-2.5v5' stroke='%238979d9' opacity='.45'/%3E%3C/svg%3E");
+  --cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13'%3E%3Cpath d='M4 6.5h5m-2.5-2.5v5' stroke='%238979d9' opacity='.45'/%3E%3C/svg%3E");
+  background-image: var(--cross);
   background-size: 13px 13px;
+}
+:root[data-theme="light"] [data-color="priority"] .tm-item[data-priority="5"] { background-image: none; }
+:root[data-theme="light"] [data-color="priority"] .tm-item[data-priority="5"]::before {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  background: var(--tone);
+  mask: var(--cross);
 }
 .tm-item.sel { box-shadow: inset 0 0 0 1px var(--tone), inset 0 0 0 3px var(--panel), inset 0 0 0 4px var(--edge); }
 .tm-item:is(:hover, .linked, .focus, :focus-within) {
@@ -198,7 +211,7 @@
 .compact .tm-size { font-size: 10px; }
 .stacked .tm-open { padding-top: 25px; }
 .wrap-name .tm-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; white-space: normal; }
-.tm-size, .tm-meta { font: 11px/1.35 var(--mono); color: color-mix(in oklab, var(--tone) var(--tile-ink), var(--text)); }
+.tm-size, .tm-meta { font: 11px/1.35 var(--mono); color: var(--tile-text); }
 .tm-size { margin-top: 3px; }
 .tm-meta { display: flex; justify-content: space-between; margin-top: auto; }
 .big .tm-open { padding: 13px 14px; }
@@ -207,7 +220,7 @@
 .tm-check, .tree-check { color: var(--text); font: 13px var(--mono); white-space: pre; }
 .tm-check { position: absolute; right: 3px; top: 2px; width: 28px; height: 25px; }
 .tm-check:hover { background: var(--panel); }
-.sel .tm-check { color: color-mix(in oklab, var(--tone) var(--tile-ink), var(--text)); font-weight: 700; }
+.sel .tm-check { color: var(--tile-text); font-weight: 700; }
 
 /* ASCII · 根、工具与项目对齐同一刻度。小画布将比例、体积折到第二行。 */
 .treemap.ascii { overflow: auto; font: 12px/1.5 var(--mono); }
@@ -244,8 +257,10 @@
 .tree-line button:focus-visible { outline-offset: -2px; }
 .tree-check:hover, .tree-check[aria-pressed=true], .tree-head > span:first-child { color: var(--primary); }
 .tree-tag { color: color-mix(in oklab, var(--priority) 62%, var(--text)); }
+:root[data-theme="light"] .tree-tag { color: var(--priority); }
 .meter { justify-self: start; color: color-mix(in oklab, var(--tone, var(--primary)) 84%, var(--text)); white-space: nowrap; }
 :root[data-theme="light"] .meter { color: color-mix(in oklab, var(--tone, var(--primary)) 54%, var(--text)); }
+:root[data-theme="light"] [data-color="priority"] .tree-item .meter { color: var(--tone); }
 .tree-size { margin-left: auto; text-align: right; white-space: pre; }
 .tree-root .tree-size { font-family: var(--font); }
 @container (max-width: 562px) {

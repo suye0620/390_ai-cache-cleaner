@@ -98,6 +98,7 @@
 
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const prioColor = (p) => `var(--p${p})`;
+  const prioFill = (p) => `var(--p${p}-fill)`;
   const prioLabel = (p) => S.data?.priorities?.[p]?.label || '';
   const trashName = () => S.data?.disk?.trash_name || (S.data?.disk?.platform === 'macos' ? '废纸篓' : '回收站');
   const toolName = (k) => S.tools[k]?.name || k;
@@ -145,7 +146,7 @@
       return S.zoom ? shade(c, [0, -0.18, 0.16, -0.32, 0.3][idx % 5]) : c; // 放大单个工具时用深浅区分各块
     }
     if (S.colorBy === 'category') return CAT_COLORS[it.category] || '#999';
-    return prioColor(it.priority);
+    return prioFill(it.priority);
   }
 
   const bar = (ratio, width = 16, fill = '█') => {
@@ -324,6 +325,7 @@
     const offset = ascii ? box.scrollTop : 0;
     stopField();
     box.classList.toggle('ascii', ascii);
+    box.dataset.color = S.colorBy;
     $('#copyTree').hidden = !ascii;
     $('#coords').hidden = ascii;
     $('#hint').textContent = ascii ? '组条占全图 · 行条占组内 · 点击组名折叠'
@@ -378,6 +380,7 @@
         e.classList.toggle('big', w > 180 && h > 95);
         Object.assign(e.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
         e.style.setProperty('--tone', bg);
+        if (S.colorBy === 'priority') e.style.setProperty('--ink', prioColor(it.priority));
         e.dataset.priority = it.priority;
         e.dataset.id = it.id;
         const open = el('button', 'tm-open');
@@ -418,7 +421,7 @@
       <div class="muted">${esc(toolName(it.tool))} · ${esc(catName(it.category))}</div>
       <div class="tip-row"><span>总占用</span><b>${fmt(it.total)}</b></div>
       ${it.selectable ? `<div class="tip-row"><span>可清理${ageOf(it) ? '（' + ageLabel(ageOf(it)) + '）' : ''}</span><b>${fmt(c)}</b></div>` : ''}
-      <div class="tip-row"><span>建议</span><b style="display:inline-flex;align-items:center;gap:5px"><span class="dot" style="background:${prioColor(it.priority)}"></span>${prioLabel(it.priority)}</b></div>`;
+      <div class="tip-row"><span>建议</span><b style="display:inline-flex;align-items:center;gap:5px"><span class="dot" style="background:${prioFill(it.priority)}"></span>${prioLabel(it.priority)}</b></div>`;
     tip.hidden = false;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     let x = ev.clientX + 14, y = ev.clientY + 14;
@@ -445,7 +448,7 @@
     for (const key of keys) {
       const items = scope.filter((it) => String(it[S.colorBy]) === key);
       if (!items.length && S.facet !== key) continue;
-      const color = S.colorBy === 'priority' ? prioColor(key)
+      const color = S.colorBy === 'priority' ? prioFill(key)
         : S.colorBy === 'tool' ? S.tools[key].color : CAT_COLORS[key];
       const b = el('button', '', `<i class="sw" style="background:${color}"></i>${esc(facetLabel(key))}`);
       if (S.colorBy === 'priority') {
@@ -479,18 +482,19 @@
     ['02/SAFE', '03/ADVISED', '04/CAUTIOUS'].forEach((label, index) => {
       const p = index + 1;
       const items = visible.filter(i => i.priority === p && cleanable(i));
-      stats.push([label, sum(items, cleanable), `${prioLabel(p)} · ${items.length} 项`, prioColor(p)]);
+      stats.push([label, sum(items, cleanable), `${prioLabel(p)} · ${items.length} 项`, prioColor(p), prioFill(p)]);
     });
     stats.push(['05/STAGED', sum(staged, cleanable), `已选 ${staged.length} 项 · 待清理`, 'var(--primary)']);
     const strip = $('#stats');
     const animate = [];
     cancelAnimationFrame(scrambleFrame);
-    stats.forEach(([label, bytes, caption, ink], i) => {
+    stats.forEach(([label, bytes, caption, ink, fill = ink], i) => {
       let cell = strip.children[i];
       if (!cell) {
         cell = el('div', 'stat', `<div class="stat-label">${label}</div>
           <div class="stat-num" role="img"><b></b> <span></span></div><div class="stat-sub"></div>`);
         cell.style.setProperty('--ink', ink);
+        cell.style.setProperty('--fill', fill);
         strip.append(cell);
       }
       const num = cell.querySelector('.stat-num');
@@ -553,7 +557,7 @@
       items.sort((a, b) => cleanable(b) - cleanable(a) || b.total - a.total);
       const grp = el('div', 'grp' + (closed.has(p) ? ' closed' : ''));
       const sum = items.reduce((a, i) => a + (selectable ? cleanable(i) : i.total), 0);
-      const head = el('button', 'grp-head', `${ICON.down}<span class="dot" style="background:${prioColor(p)}"></span>${esc(priority.label)}<span class="gsum">${selectable ? '可清理 ' : ''}${fmt(sum)}</span>`);
+      const head = el('button', 'grp-head', `${ICON.down}<span class="dot" style="background:${prioFill(p)}"></span>${esc(priority.label)}<span class="gsum">${selectable ? '可清理 ' : ''}${fmt(sum)}</span>`);
       head.setAttribute('aria-expanded', !closed.has(p));
       head.addEventListener('click', () => {
         if (closed.has(p)) closed.delete(p); else closed.add(p);
@@ -694,7 +698,7 @@
       <div class="d-body">
         <div class="d-tool"><span class="dot" style="background:${t.color}"></span>${esc(t.name || it.tool)}</div>
         <div class="d-name">${esc(it.name)}</div>
-        <div class="badges"><span><i class="dot" style="background:var(--p${it.priority})"></i>${prioLabel(it.priority)}</span><span><i class="dot" style="background:${CAT_COLORS[it.category]}"></i>${esc(catName(it.category))}</span><span class="muted">${it.files.toLocaleString()} 个文件 · 最近 ${ago(it.newest)}</span></div>
+        <div class="badges"><span><i class="dot" style="background:${prioFill(it.priority)}"></i>${prioLabel(it.priority)}</span><span><i class="dot" style="background:${CAT_COLORS[it.category]}"></i>${esc(catName(it.category))}</span><span class="muted">${it.files.toLocaleString()} 个文件 · 最近 ${ago(it.newest)}</span></div>
         <div class="d-nums"><div class="d-num"><div class="l">总占用</div><div class="v">${fmt(it.total)}</div></div>
           <div class="d-num"><div class="l">${it.selectable ? '可清理' : '清理状态'}</div><div class="v">${it.selectable ? fmt(c) : '仅查看'}</div></div></div>
         <div id="detailProcesses"></div>
@@ -951,7 +955,7 @@
     const dialog = modal(`<div class="c-title"><span class="c-icon ${del ? 'danger' : ''}">${del ? '[DEL]' : '[!]'}</span>${action} ${sel.length} 项？</div>
       <div class="modal-body">
         <div class="muted">按扫描结果估算 ${fmt(size)}</div>
-        <div class="c-items">${sel.map((i) => `<div class="c-item"><span class="dot" style="background:${prioColor(i.priority)}"></span><span class="n">${esc(toolName(i.tool))} · ${esc(i.name)}${ageOf(i) ? `（${ageLabel(ageOf(i))}）` : ''}</span><span class="s">${fmt(cleanable(i))}</span></div>`).join('')}</div>
+        <div class="c-items">${sel.map((i) => `<div class="c-item"><span class="dot" style="background:${prioFill(i.priority)}"></span><span class="n">${esc(toolName(i.tool))} · ${esc(i.name)}${ageOf(i) ? `（${ageLabel(ageOf(i))}）` : ''}</span><span class="s">${fmt(cleanable(i))}</span></div>`).join('')}</div>
         <div class="preview" role="status"></div>
         <div class="processes"></div>
         ${cautious.length ? `<div class="c-warn">包含 <b>${cautious.length} 项谨慎清理</b>的内容（${cautious.map((i) => esc(i.name)).join('、')}），删除后无法找回或需要重新下载。</div>` : ''}

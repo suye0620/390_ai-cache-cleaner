@@ -16,6 +16,11 @@
   --p3: oklch(66% 0.16 38);
   --p4: oklch(48% 0.012 255);
   --p5: oklch(64% 0.12 288);
+  --p1-fill: var(--p1);
+  --p2-fill: var(--p2);
+  --p3-fill: var(--p3);
+  --p4-fill: var(--p4);
+  --p5-fill: var(--p5);
   --danger: oklch(72% 0.17 25);
   --wash: 20%;
   --etch: 16%;
@@ -41,10 +46,16 @@
   --primary: oklch(46% 0.145 248);
   --on-signal: oklch(99% 0.003 85);
   --p1: oklch(43% 0.104 156);
-  --p2: oklch(45% 0.098 74);
-  --p3: oklch(47% 0.157 35);
+  --p2: oklch(49% 0.11 85);
+  --p3: oklch(49% 0.17 28);
   --p4: oklch(45% 0.018 255);
   --p5: oklch(46% 0.134 288);
+  /* 图形用色独立于小字；琥珀金在选中底色上也要达到 3:1。 */
+  --p1-fill: oklch(58% 0.16 155);
+  --p2-fill: oklch(61% 0.14 85);
+  --p3-fill: oklch(57% 0.20 28);
+  --p4-fill: oklch(52% 0.014 255);
+  --p5-fill: oklch(56% 0.15 288);
   --danger: oklch(47% 0.18 25);
   --wash: 12%;
   --etch: 12%;
