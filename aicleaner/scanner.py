@@ -103,10 +103,23 @@ class Scanner:
 
     # ------------------------------------------------------------ 主流程
 
-    def scan(self, ids=None):
-        """全量扫描；传入 ids 时只重扫这些规则（清理之后用）。"""
-        rules = [RULE_MAP[i] for i in ids if i in RULE_MAP] if ids else RULES
-        self._set(phase="scanning", done=0, total=len(rules) + (0 if ids else 2),
+    def scan(self, ids=None, *, tools=None, priorities=None, include_rest=True, include_unknown=True):
+        """按工具和级别生成新快照；显式传 ids 时仅增量重扫命中规则（清理后用）。"""
+        tools = None if tools is None else set(tools)
+        priorities = None if priorities is None else set(priorities)
+        if ids is None:
+            self.items.clear()
+            self.covered.clear()
+            candidates = RULES
+        else:
+            candidates = (RULE_MAP[i] for i in dict.fromkeys(ids) if i in RULE_MAP)
+        rules = [r for r in candidates if (tools is None or r.tool in tools)
+                 and (priorities is None or r.priority in priorities)]
+        rest = (ids is None and include_rest and (priorities is None or 4 in priorities)
+                and any(t.roots and (tools is None or t.key in tools) for t in TOOLS))
+        unknown = (ids is None and include_unknown and (tools is None or "unknown" in tools)
+                   and (priorities is None or 5 in priorities))
+        self._set(phase="scanning", done=0, total=len(rules) + rest + unknown,
                   current="", started=time.time())
         now = time.time()
 
@@ -123,17 +136,18 @@ class Scanner:
                 else:
                     self.items.pop(rule.id, None)
 
-        if not ids:
+        if rest:
             self._set(current="统计其他数据")
-            self._scan_rest()
+            self._scan_rest(tools)
             self._tick("其他数据")
+        if unknown:
             self._set(current="查找未识别的 AI 目录")
             self._scan_unknown()
             self._tick("未识别目录")
 
         result = {
             "items": sorted(self.items.values(), key=lambda x: -x["total"]),
-            "tools": _tool_status(),
+            "tools": [t for t in _tool_status() if tools is None or t["key"] in tools],
             "priorities": {str(k): v for k, v in PRIORITIES.items()},
             "categories": CATEGORIES,
             "disk": disk_info(),
@@ -148,50 +162,58 @@ class Scanner:
 
     # ------------------------------------------------------------ 其他数据
 
-    def _all_known_keys(self):
+    def _rule_keys(self, tools=None):
+        """保留未选级别的覆盖边界，避免其数据混入“其他”或“未识别”。不递归扫描。"""
         keys = set()
-        for cov in self.covered.values():
+        for rule in RULES:
+            if tools is not None and rule.tool not in tools:
+                continue
+            cov = self.covered.get(rule.id)
+            if cov is None:
+                # 旧版本规则仅覆盖可解析版本的子项；其余模式覆盖根本身。
+                cov = engine.units(rule)[1] if rule.mode == "old_versions" else engine.expand_roots(rule)
             keys.update(paths.norm_key(p) for p in cov)
-        for t in TOOLS:
-            for pat in t.roots:
-                keys.update(paths.norm_key(p) for p in paths.expand(pat))
         return keys
 
-    def _scan_rest(self):
+    def _scan_rest(self, tools=None):
         """各工具根目录中没有被任何规则覆盖的部分，归为“其他数据（建议保留）”。"""
-        rule_keys = set()
-        for cov in self.covered.values():
-            rule_keys.update(paths.norm_key(p) for p in cov)
-        # walk 从根的子项开始；所有线程可复用同一份只读父目录索引。
-        skip = fsutil.SkipPaths(self._all_known_keys())
+        rule_keys = self._rule_keys(tools)
+        # 仅展开所选工具的根；其他工具的嵌套根（如 Gemini 下的 Antigravity）
+        # 只作字面路径排除，不访问其目录。
+        selected = [t for t in TOOLS if t.roots and (tools is None or t.key in tools)]
+        roots_by_tool = {t.key: [p for pat in t.roots for p in paths.expand(pat)] for t in selected}
+        known = rule_keys | {paths.norm_key(p) for roots in roots_by_tool.values() for p in roots}
+        for t in TOOLS:
+            if t.key not in roots_by_tool:
+                known.update(paths.norm_key(paths.expand_one(pat)) for pat in t.roots)
+        skip = fsutil.SkipPaths(known)
 
         def work(tool):
             roots, total, files, newest, top = [], 0, 0, 0, []
             seen = set()
-            for pat in tool.roots:
-                for root in paths.expand(pat):
-                    rk = paths.norm_key(root)
-                    if rk in seen or rk in rule_keys or any(rk.startswith(r + os.sep) for r in rule_keys):
-                        continue
-                    seen.add(rk)
-                    roots.append(root)
-                    if not fsutil.is_link(root) and os.path.isdir(root):
-                        for e in fsutil.list_dir(root):
-                            if os.path.normcase(e.path) in skip:
-                                continue
-                            s, c, m = fsutil.walk(e.path, skip=skip)
-                            total += s
-                            files += c
-                            newest = max(newest, m)
-                            if s:
-                                top.append((s, e.name, m))
-                    else:
-                        s, c, m = fsutil.walk(root)
-                        total, files, newest = total + s, files + c, max(newest, m)
+            for root in roots_by_tool[tool.key]:
+                rk = paths.norm_key(root)
+                if rk in seen or rk in rule_keys or any(rk.startswith(r + os.sep) for r in rule_keys):
+                    continue
+                seen.add(rk)
+                roots.append(root)
+                if not fsutil.is_link(root) and os.path.isdir(root):
+                    for e in fsutil.list_dir(root):
+                        if os.path.normcase(e.path) in skip:
+                            continue
+                        s, c, m = fsutil.walk(e.path, skip=skip)
+                        total += s
+                        files += c
+                        newest = max(newest, m)
+                        if s:
+                            top.append((s, e.name, m))
+                else:
+                    s, c, m = fsutil.walk(root)
+                    total, files, newest = total + s, files + c, max(newest, m)
             return tool, roots, total, files, newest, top
 
         with ThreadPoolExecutor(max_workers=6) as pool:
-            for tool, roots, total, files, newest, top in pool.map(work, [t for t in TOOLS if t.roots]):
+            for tool, roots, total, files, newest, top in pool.map(work, selected):
                 rid = f"{tool.key}__rest"
                 if total <= 0:
                     self.items.pop(rid, None)
@@ -211,7 +233,10 @@ class Scanner:
     # ------------------------------------------------------------ 未识别目录
 
     def _scan_unknown(self):
-        known = list(self._all_known_keys())
+        known = self._rule_keys()
+        for tool in TOOLS:
+            for pat in tool.roots:
+                known.update(paths.norm_key(p) for p in paths.expand(pat))
         for k in [k for k in self.items if k.startswith("unk_")]:
             del self.items[k]
         candidates = []
