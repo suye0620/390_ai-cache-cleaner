@@ -635,8 +635,10 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
                 return _blocked("目标数量、体积或拦截情况已变化，请重新预览并确认。")
         if body["expires_at"] <= time.time():
             return _blocked("计划已过期，请重新预览。", "expired")
-        # 原子消费在清理之前：并发申请只有成功 unlink 的进程可执行，失败也不重放。
-        path.unlink()
+        # 并发 unlink 同一路径可能都报告成功。先在同一目录原子改名，只有领取者能执行。
+        claimed = path.with_suffix(f".{secrets.token_hex(8)}.used")
+        path.rename(claimed)
+        claimed.unlink()
     except PermissionError:
         hint = "请向用户申请计划目录的必要权限，核准后重新预览。"
         return _blocked("系统拒绝访问清理计划。" + hint, "permission_required", grant_hint=hint)

@@ -342,6 +342,7 @@ class TestPlan(AgentHome):
         with ThreadPoolExecutor(max_workers=2) as pool:
             outcomes = list(pool.map(lambda _: agent.apply_plan(plan["plan_id"], plan["confirm_token"]), range(2)))
         self.assertCountEqual([r["status"] for r in outcomes], ["ok", "invalid_plan"])
+        self.assertEqual(list(self.file(plan).parent.iterdir()), [])
 
     def test_partial_does_not_fall_back_to_delete(self):
         plan = self.plan()
