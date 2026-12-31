@@ -10,7 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
-from . import engine, fsutil, paths
+from . import agent, artifacts, engine, fsutil, paths
 from .cleaner import Cleaner
 from .rules import RULE_MAP
 from .scanner import Scanner
@@ -46,6 +46,27 @@ def _requests(data, single=False):
         seen.add(rule.id)
         requests.append({"id": rule.id, "age": _integer(item.get("age", rule.age), "age")})
     return requests
+
+
+def _artifact_request(data, clean):
+    allowed = {"directory", "min_age_days", "kinds"}
+    allowed.update({"rel_paths", "mode", "fingerprints"} if clean else {"limit"})
+    if data.keys() - allowed or not isinstance(data.get("directory"), str):
+        raise ValueError("请指定目录，检查是否含未知参数")
+    if not clean:
+        return 200, artifacts.scan_artifacts(**data)
+
+    # Web 仅回收显式勾选项，绝不能因前端漏传或传空而选中全部。
+    selected = data.get("rel_paths")
+    if not isinstance(selected, list) or not selected or data.get("mode", "recycle") != "recycle":
+        raise ValueError("产物审计只支持回收，rel_paths 必须是非空数组")
+    fingerprints = data.pop("fingerprints", None)
+    if fingerprints is not None and not isinstance(fingerprints, dict):
+        raise ValueError("fingerprints 必须是对象")
+    plan = artifacts.create_artifact_plan(**data)
+    if fingerprints is not None and fingerprints != {i["rel_path"]: i["fingerprint"] for i in plan["items"]}:
+        return 409, {"error": "所选产物或保留版本已变化，请重新扫描"}
+    return 200, agent.apply_plan(plan["plan_id"], plan["confirm_token"])
 
 
 def _reveal(path):
@@ -236,6 +257,16 @@ def make_handler(app, port_ref):
                 return self._send(200, {"ok": app.start_scan()})
             if route == "/api/processes":
                 return self._send(200, {"tools": app.scanner.refresh_processes()})
+            if route in ("/api/artifacts/scan", "/api/artifacts/clean"):
+                if not app.busy.acquire(blocking=False):
+                    return self._send(409, {"error": "正在扫描或清理"})
+                try:
+                    status, result = _artifact_request(data, clean=route.endswith("/clean"))
+                except (ValueError, OSError) as exc:
+                    status, result = 400, {"error": str(exc)}
+                finally:
+                    app.busy.release()
+                return self._send(status, result)
             if route == "/api/preview":
                 if not app.busy.acquire(blocking=False):
                     return self._send(409, {"error": "正在扫描或清理"})

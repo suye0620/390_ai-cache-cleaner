@@ -12,7 +12,7 @@
   const CAT_COLORS = {
     cache: '#4e79a7', log: '#59a14f', session: '#e15759', checkpoint: '#f28e2b', temp: '#76b7b2',
     version: '#d4a72c', runtime: '#b07aa1', model: '#9c755f', package: '#ff9da7', crash: '#a5978b',
-    data: '#8cc0de', other: '#a0a0a8',
+    artifact: 'oklch(64% 0.145 299)', data: '#8cc0de', other: '#a0a0a8',
   };
 
   const $ = (s) => document.querySelector(s);
@@ -50,7 +50,8 @@
   async function api(path, body, asBlob = false) {
     const payload = body == null ? undefined : JSON.stringify(body, encodeField);
     const ctrl = new AbortController();
-    const timeout = setTimeout(() => ctrl.abort(), path === '/api/preview' ? 120000 : 20000);
+    const longTask = path === '/api/preview' || path.startsWith('/api/artifacts/');
+    const timeout = setTimeout(() => ctrl.abort(), longTask ? 120000 : 20000);
     try {
       const r = await fetch(path, {
         method: body == null ? 'GET' : 'POST',
@@ -61,11 +62,11 @@
         const { error } = await r.json().catch(() => ({}));
         if (r.status === 401 || r.status === 403) throw new Error('连接已失效，请刷新页面');
         const message = error || `请求失败（HTTP ${r.status}）`;
-        throw new Error(r.status === 409 ? `${message}，请稍后重试` : message);
+        throw new Error(r.status === 409 && !path.startsWith('/api/artifacts/') ? `${message}，请稍后重试` : message);
       }
       return asBlob ? await r.blob() : await r.json();
     } catch (e) {
-      if (e.name === 'AbortError') throw new Error('请求超时，请重试');
+      if (e.name === 'AbortError') throw new Error(path === '/api/artifacts/clean' ? '请求超时，结果未知' : '请求超时，请重试');
       if (e instanceof TypeError) throw new Error('无法连接本地服务，请检查服务是否运行');
       if (e instanceof SyntaxError) throw new Error('服务返回的数据格式有误');
       throw e;
@@ -769,6 +770,7 @@
     $('#selCount').textContent = sel.length ? `已选 ${sel.length} 项${hidden ? `（含筛选外 ${hidden} 项）` : ''}` : '未选择';
     if (S.data) $('#segMode [data-v="recycle"]').textContent = '移到' + trashName();
     $('#btnScan').disabled = S.busy;
+    $('#btnArtifacts').disabled = S.busy;
     $('#copyTree').disabled = S.busy || Boolean(S.retry) || !$('.tree-group');
     $('#btnExport').disabled = !S.data || S.busy;
     $('#selSize').textContent = fmt(size);
@@ -920,16 +922,16 @@
     setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 2800);
   }
 
-  function modal(html) {
+  function modal(html, titleId = 'dialogTitle') {
     hideTip();
     setExportMenu(false);
     // close 事件异步触发，极快的清理可能在它之前就需要显示结果。
     document.querySelectorAll('.modal-overlay:not([open])').forEach(node => node.remove());
     const dialog = el('dialog', 'modal-overlay', `<div class="modal confirm">${html}</div><div class="toast-host" role="status"></div>`);
-    dialog.querySelector('.c-title').id = 'dialogTitle';
+    dialog.querySelector('.c-title').id = titleId;
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-labelledby', 'dialogTitle');
+    dialog.setAttribute('aria-labelledby', titleId);
     document.body.append(dialog);
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     dialog.addEventListener('cancel', (e) => { if (dialog.hasAttribute('aria-busy')) e.preventDefault(); });
@@ -937,6 +939,119 @@
     dialog.querySelector('[data-x]').addEventListener('click', () => dialog.close());
     dialog.showModal();
     return dialog;
+  }
+
+  // ------------------------------------------------------------ 产物审计
+  function openArtifacts() {
+    const dialog = modal($('#artifactTemplate').innerHTML, 'artifactTitle');
+    dialog.querySelector('.modal').classList.add('audit');
+    const form = $('#artifactForm');
+    const status = $('#artifactStatus');
+    const results = dialog.querySelector('.audit-results');
+    const body = results.querySelector('tbody');
+    const all = $('#artifactAll');
+    const review = $('#artifactReview');
+    const tags = { old_version: 'OLD', backup: 'BAK', intermediate: 'MID' };
+    const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
+    let scope, items = [], boxes = [];
+
+    const chosen = () => items.filter((_, n) => boxes[n].checked);
+    const total = (rows) => fmt(rows.reduce((n, i) => n + i.size_bytes, 0));
+    function sync() {
+      const selected = chosen();
+      review.disabled = !selected.length;
+      all.checked = selected.length > 0 && selected.length === items.length;
+      all.indeterminate = selected.length > 0 && !all.checked;
+      $('#artifactSelection').textContent = selected.length ? `已选 ${selected.length} 项 · ${total(selected)}` : '未选择';
+    }
+
+    function reset(message) {
+      scope = null;
+      items = [];
+      boxes = [];
+      body.replaceChildren();
+      results.hidden = true;
+      status.textContent = message;
+      sync();
+    }
+
+    // 路径、阈值或分类发生变化时立即作废旧选择，不用新表单重放旧扫描。
+    form.addEventListener('input', () => reset('条件已修改，请扫描后选择。'));
+    all.addEventListener('change', () => {
+      for (const box of boxes) box.checked = all.checked;
+      sync();
+    });
+    body.addEventListener('change', sync);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fields = new FormData(form);
+      const kinds = fields.getAll('kind');
+      if (!kinds.length) return reset('请至少选择一种分类。');
+      const query = { directory: fields.get('directory'), min_age_days: Number(fields.get('age')), kinds };
+      reset('正在只读扫描…');
+      dialog.setAttribute('aria-busy', 'true');
+      form.querySelector('fieldset').disabled = dialog.querySelector('[data-x]').disabled = true;
+      try {
+        const data = await api('/api/artifacts/scan', { ...query, limit: 0 });
+        scope = { ...query, directory: data.root };
+        items = data.items;
+        status.textContent = `${data.root} · 命中 ${data.summary.total_items} 项 / ${data.summary.total_human}`;
+        body.innerHTML = items.map(i => `<tr>
+          <td><input type="checkbox" aria-label="选择 ${esc(i.rel_path)}"></td>
+          <td><bdi>${esc(i.rel_path)}${i.is_dir ? '/' : ''}</bdi></td>
+          <td class="audit-tag ${esc(i.kind)}" title="${esc(i.kind_label)}">[${tags[i.kind]}]</td>
+          <td>${esc(i.superseded_by ? '→ ' + i.superseded_by : i.reason)}</td>
+          <td>${date.format(i.mtime * 1000)}</td><td>${fmt(i.size_bytes)}</td>
+        </tr>`).join('');
+        boxes = [...body.querySelectorAll('input')];
+        results.hidden = !items.length;
+      } catch (error) {
+        reset(error.message);
+      } finally {
+        dialog.removeAttribute('aria-busy');
+        form.querySelector('fieldset').disabled = dialog.querySelector('[data-x]').disabled = false;
+      }
+    });
+
+    review.addEventListener('click', () => {
+      const selected = chosen();
+      if (!scope || !selected.length) return;
+      const payload = { ...scope, mode: 'recycle', rel_paths: selected.map(i => i.rel_path),
+        fingerprints: Object.fromEntries(selected.map(i => [i.rel_path, i.fingerprint])) };
+      const confirm = modal(`<div class="c-title"><span class="c-icon">[!]</span>将 ${selected.length} 项移入${esc(trashName())}？</div>
+        <div class="modal-body">
+          <code>${esc(scope.directory)}</code>
+          <div class="c-items">${selected.map(i => `<div class="c-item"><span class="n">${esc(i.rel_path)}${i.is_dir ? '/（整目录）' : ''}</span><span class="s">${fmt(i.size_bytes)}</span></div>`).join('')}</div>
+          <div class="c-warn">预计回收 ${total(selected)}，清空${esc(trashName())}后才释放空间。请先退出相关软件，确认这些文件无需保留。</div>
+        </div>
+        <div class="modal-footer"><button class="btn" data-x autofocus>返回核对</button><button class="btn btn-primary" data-ok>确认移入${esc(trashName())}</button></div>`);
+      confirm.querySelector('[data-ok]').addEventListener('click', async () => {
+        confirm.setAttribute('aria-busy', 'true');
+        confirm.querySelector('[data-x]').disabled = true;
+        const ok = confirm.querySelector('[data-ok]');
+        ok.disabled = true;
+        ok.textContent = '正在复核并回收…';
+        try {
+          const r = await api('/api/artifacts/clean', payload);
+          if (r.message) return reset(r.message);
+          S.recycled += r.trashed_bytes;
+          if (S.data) renderStats();
+          reset(`已移入${r.trash_name} ${r.trashed_human} · 已释放 ${r.freed_human} · 失败 ${r.failed} 项 · 拦截 ${r.blocked} 项。`
+            + `清空${r.trash_name}后才释放空间。${r.next_actions.join(' ')}`);
+          const errors = r.items.filter(i => i.failed || i.blocked);
+          if (errors.length) {
+            const details = el('div', 'c-errs');
+            details.textContent = errors.map(i => `[${i.failed ? '失败' : '拦截'}] ${i.rel_path}`).join('\n');
+            status.append(details);
+          }
+        } catch (error) {
+          reset(error.message + '。请重新扫描核对，不会自动重试。');
+        } finally {
+          confirm.close();
+          form.elements.directory.focus();
+        }
+      });
+    });
   }
 
   function selectedItems() {
@@ -1209,6 +1324,7 @@
 
   function bind() {
     $('#btnScan').addEventListener('click', () => waitIdle({ rescan: true, first: !S.data }));
+    $('#btnArtifacts').addEventListener('click', openArtifacts);
     $('#btnRetry').addEventListener('click', () => S.retry?.());
     $('#btnTheme').addEventListener('click', () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
     $('#btnClean').addEventListener('click', confirmClean);

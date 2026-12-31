@@ -19,6 +19,7 @@
       <span id="diskFree"></span>
     </div>
     <div class="actions">
+      <button class="btn" id="btnArtifacts" aria-haspopup="dialog"><span class="tabular" aria-hidden="true">[±]</span>产物审计</button>
       <button class="btn" id="btnScan"><svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>重新扫描</button>
       <div class="export">
         <button class="btn" id="btnExport" aria-haspopup="menu" aria-expanded="false" aria-controls="exportMenu" disabled>
@@ -113,6 +114,41 @@
     </aside>
   </main>
 </div>
+
+<template id="artifactTemplate">
+  <div class="c-title"><span class="c-icon" aria-hidden="true">[±]</span>产物审计</div>
+  <div class="modal-body">
+    <form id="artifactForm" autocomplete="off">
+      <fieldset>
+        <div class="audit-line">
+          <label class="audit-path">本地文件夹<input name="directory" type="text" class="input" placeholder="输入项目输出或草稿目录的完整路径" required autofocus></label>
+          <label>至少<input name="age" type="number" class="input" min="0" step="1" value="7" required>天前</label>
+          <button type="submit" class="btn btn-primary">扫描</button>
+        </div>
+        <div class="audit-line">
+          <label><input type="checkbox" name="kind" value="old_version" checked>同族旧版</label>
+          <label><input type="checkbox" name="kind" value="backup" checked>备份残留</label>
+          <label><input type="checkbox" name="kind" value="intermediate" checked>中间产物</label>
+        </div>
+      </fieldset>
+    </form>
+    <div class="preview" id="artifactStatus" role="status">只读扫描。请核对替代版本和文件用途，整目录回收将包含其全部内容。</div>
+    <div class="audit-results" hidden>
+      <table aria-label="产物审计候选项">
+        <thead><tr>
+          <th><label><input id="artifactAll" type="checkbox">全选</label></th>
+          <th>文件 / 目录</th><th>分类</th><th>替代版本 / 原因</th><th>修改时间</th><th>体积</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+  <div class="modal-footer">
+    <span id="artifactSelection" class="tabular" role="status">未选择</span>
+    <button class="btn" data-x>关闭</button>
+    <button class="btn btn-primary" id="artifactReview" disabled>核对所选项</button>
+  </div>
+</template>
 
 <div class="tip" id="tip" hidden></div>
 <div class="toast-host" id="toasts" role="status"></div>
