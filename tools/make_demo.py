@@ -111,6 +111,19 @@ def main():
     f(os.path.join(H, ".cache", "vllm", "graph.bin"), 16 * MB, 30)
     if platform == "macos":
         f(os.path.join(H, ".cache", "mlx", "kernel.metallib"), 6 * MB, 10)
+    # 会话中间产物：同一文档的旧修订、近期修订与主文档可对照预览。
+    brain = os.path.join(H, ".gemini", "antigravity", "brain", "demo-session")
+    f(os.path.join(brain, ".system_generated", "execution.log"), 3 * MB, 15)
+    f(os.path.join(brain, "scratch", "draft.csv"), 2 * MB, 30)
+    f(os.path.join(brain, "browser_evidence", "step.png"), 4 * MB, 21)
+    f(os.path.join(brain, "plan.md.resolved.0"), 512 * 1024, 20)
+    f(os.path.join(brain, "plan.md.resolved.1"), 512 * 1024, 2)
+    f(os.path.join(brain, "plan.md"), 512 * 1024)
+    f(os.path.join(H, ".codex", "rollout-migrations", "batch.jsonl"), 5 * MB, 28)
+    f(os.path.join(H, ".codex", "visualizations", "chart.html"), 2 * MB, 45)
+    f(os.path.join(H, ".codex", "plans", "review.md"), 64 * 1024, 45)
+    f(os.path.join(H, ".claude", "downloads", "sample.zip"), 3 * MB, 21)
+    f(os.path.join(H, ".claude", "plans", "analysis.md"), 64 * 1024, 45)
     print("演示目录已生成：", ROOT)
     if not windows:
         print(f"启动前请设置环境变量 AICLEAN_FAKE_PLATFORM={platform}，并指定 --fake-root demo_home。")

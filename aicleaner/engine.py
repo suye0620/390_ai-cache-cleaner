@@ -35,7 +35,13 @@ def is_codex_protected(path):
     return name in ("auth.json", "config.toml") or _match(name, CODEX_PROTECTED_GLOBS)
 
 
+def is_artifact_protected(path):
+    return os.path.basename(path).lower() in PROTECTED_NAMES or is_codex_protected(path)
+
+
 def is_protected(rule, path):
+    if rule.category == "artifact":
+        return is_artifact_protected(path)
     return (os.path.basename(path).lower() in PROTECTED_NAMES
             or (rule.tool == "codex" and is_codex_protected(path)))
 
@@ -60,15 +66,35 @@ def expand_roots(rule):
     return roots
 
 
+def _old_revisions(roots):
+    """通配符只划定覆盖范围；目录、非数字修订和无主文档时的最后一份都不能删。"""
+    families = {}
+    for path in roots:
+        main, _, number = path.rpartition(".resolved.")
+        if (main and number.isascii() and number.isdigit() and not is_artifact_protected(main)
+                and not fsutil.is_link(path) and os.path.isfile(path)):
+            families.setdefault(main, []).append((int(number), path))
+    for main, versions in families.items():
+        if fsutil.is_link(main) or not os.path.isfile(main):
+            versions.remove(max(versions))
+        for _, path in versions:
+            yield path
+
+
 def units(rule, roots=None):
     """返回 (units, covered)。covered 是本规则统计范围内的路径（用于避免重复统计）。"""
     out, covered = [], []
     excluded = {x.lower() for x in rule.exclude}
     if roots is None:
         roots = expand_roots(rule)
+    if rule.id == "ag_artifact_revs":
+        old = set(_old_revisions(roots))
+        return [Unit(p, "entry" if p in old else "keep") for p in roots], roots
     for root in roots:
         is_dir = not fsutil.is_link(root) and os.path.isdir(root)
         protected = is_protected(rule, root)
+        if rule.category == "artifact" and not is_dir:
+            protected = True
         if rule.mode == "whole" or not is_dir or protected:
             covered.append(root)
             out.append(Unit(root, "keep" if protected else "entry"))
@@ -123,14 +149,15 @@ def _walk_files(rule, unit, accept):
 
 
 def _walk_tree(rule, unit, observe=None):
-    """整项删除不能排除内部文件；发现 Codex 受保护内容则保留整项。"""
-    if rule.tool != "codex":
+    """整项删除不能排除内部文件；发现受保护内容则保留整项。"""
+    if rule.tool != "codex" and rule.category != "artifact":
         return (*fsutil.walk(unit.path, observe), False)
     protected = False
+    protect = is_artifact_protected if rule.category == "artifact" else is_codex_protected
 
     def check(p):
         nonlocal protected
-        protected = protected or is_codex_protected(p)
+        protected = protected or protect(p)
 
     def on_file(p, size, mtime, depth):
         check(p)
