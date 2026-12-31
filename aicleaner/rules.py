@@ -86,37 +86,51 @@ def chromium_caches(base):
     return [f"{base}/{s}" for s in subs]
 
 
+def posix_caches(app):
+    """兼容 XDG 和默认目录。Windows 的 %APP_CACHE% 可能直接包含应用程序，不整目录清理。"""
+    return [f"%POSIX_CACHE%/{app}", f"~/Library/Caches/{app}", f"~/.cache/{app}"]
+
+
 # ---------------------------------------------------------------- 工具
+
+CHERRY_BASES = ["%APP_SUPPORT%/Cherry Studio", "%APP_SUPPORT%/CherryStudio", "%APP_SUPPORT%/cherry-studio"]
+CHATBOX_BASES = ["%APP_SUPPORT%/[Cc]hatbox"]
 
 TOOLS = [
     Tool("claude_code", "Claude Code", "#d97757",
          ["~/.claude", "~/.local/share/claude", "~/.cache/claude",
-          "%LOCALAPPDATA%/claude-cli-nodejs", "%TEMP%/claude"],
+          "%LOCALAPPDATA%/claude-cli-nodejs", "%TMP%/claude"],
          ["claude.exe"], "Anthropic 的命令行编程助手"),
     Tool("claude_desktop", "Claude 桌面版", "#a8674d",
-         ["%LOCALAPPDATA%/Claude-Data/*", "%APPDATA%/Claude", "%LOCALAPPDATA%/Claude",
+         ["%LOCALAPPDATA%/Claude-Data/*", "%APP_SUPPORT%/Claude", "%LOCALAPPDATA%/Claude",
           "%LOCALAPPDATA%/AnthropicClaude", "%LOCALAPPDATA%/Packages/Claude_*"],
          ["claude.exe"], "Claude 桌面应用（含 Cowork 与内置 Claude Code）"),
     Tool("codex", "Codex", "#10a37f",
          ["~/.codex", "~/.cache/codex-runtimes", "%LOCALAPPDATA%/Packages/OpenAI.Codex_*",
-          "%LOCALAPPDATA%/OpenAI/Codex"],
+          "%LOCALAPPDATA%/OpenAI/Codex", "%APP_SUPPORT%/Codex"],
          ["codex.exe"], "OpenAI 的编程助手（CLI / 桌面版）"),
     Tool("chatgpt", "ChatGPT 桌面版", "#5aa889",
          ["%LOCALAPPDATA%/Packages/OpenAI.ChatGPT-Desktop_*"], ["chatgpt.exe"]),
-    Tool("cursor", "Cursor", "#4e79a7", ["%APPDATA%/Cursor", "~/.cursor"], ["cursor.exe"]),
+    Tool("cursor", "Cursor", "#4e79a7", ["%APP_SUPPORT%/Cursor", "~/.cursor"], ["cursor.exe"]),
     Tool("windsurf", "Windsurf", "#59a5d8",
-         ["%APPDATA%/Windsurf", "~/.windsurf", "~/.codeium"], ["windsurf.exe"]),
+         ["%APP_SUPPORT%/Windsurf", "~/.windsurf", "~/.codeium"], ["windsurf.exe"]),
     Tool("trae", "Trae", "#e15759",
-         ["%APPDATA%/Trae", "%APPDATA%/Trae CN", "~/.trae", "~/.trae-cn"],
+         ["%APP_SUPPORT%/Trae", "%APP_SUPPORT%/Trae CN", "~/.trae", "~/.trae-cn"],
          ["trae.exe", "trae cn.exe"]),
-    Tool("kiro", "Kiro", "#9467bd", ["%APPDATA%/Kiro", "~/.kiro"], ["kiro.exe"]),
-    Tool("qoder", "Qoder", "#2ca089", ["%APPDATA%/Qoder", "~/.qoder"], ["qoder.exe"]),
+    Tool("kiro", "Kiro", "#9467bd", ["%APP_SUPPORT%/Kiro", "~/.kiro"], ["kiro.exe"]),
+    Tool("qoder", "Qoder", "#2ca089", ["%APP_SUPPORT%/Qoder", "~/.qoder"], ["qoder.exe"]),
     Tool("antigravity", "Antigravity", "#4285f4",
-         ["%APPDATA%/Antigravity", "~/.antigravity", "~/.gemini/antigravity",
+         ["%APP_SUPPORT%/Antigravity", "~/.antigravity", "~/.gemini/antigravity",
           "~/.gemini/antigravity-browser-profile"], ["antigravity.exe"]),
     Tool("gemini", "Gemini CLI", "#8ab4f8", ["~/.gemini"], []),
-    Tool("vscode", "VS Code", "#007acc", ["%APPDATA%/Code", "~/.vscode"], ["code.exe"],
-         "含 Copilot、Cline、Roo Code 等 AI 插件"),
+    Tool("vscode", "VS Code", "#007acc", ["%APP_SUPPORT%/Code", "~/.vscode"],
+         ["code.exe", "visual studio code.exe"], "含 Copilot、Cline、Roo Code 等 AI 插件"),
+    Tool("zed", "Zed", "#4771cb",
+         ["%LOCALAPPDATA%/Zed", "~/Library/Application Support/Zed", "~/.local/share/zed", "~/.config/zed"],
+         ["zed.exe", "zed-editor.exe"]),
+    Tool("cherry_studio", "Cherry Studio", "#ed5b75", CHERRY_BASES,
+         ["cherry studio.exe", "cherrystudio.exe", "cherry-studio.exe"]),
+    Tool("chatbox", "Chatbox", "#2487ce", CHATBOX_BASES, ["chatbox.exe"]),
     Tool("copilot", "GitHub Copilot", "#6e40c9",
          ["~/.copilot", "%LOCALAPPDATA%/github-copilot",
           "%LOCALAPPDATA%/Packages/Microsoft.Copilot_*"], ["copilot.exe"]),
@@ -128,11 +142,12 @@ TOOLS = [
     Tool("ollama", "Ollama", "#6b6b6b", ["~/.ollama", "%LOCALAPPDATA%/Ollama", "%APPDATA%/ollama app.exe"],
          ["ollama.exe", "ollama app.exe"], "本地大模型运行工具"),
     Tool("lmstudio", "LM Studio", "#6a5acd",
-         ["~/.lmstudio", "~/.cache/lm-studio", "%APPDATA%/LM Studio"], ["lm studio.exe"]),
+         ["~/.lmstudio", "~/.cache/lm-studio", "%APP_SUPPORT%/LM Studio"], ["lm studio.exe"]),
     Tool("model_hub", "模型缓存", "#b07aa1",
          ["~/.cache/huggingface", "~/.cache/torch", "~/.cache/modelscope", "~/.cache/whisper",
-          "~/.u2net", "~/.paddlex", "~/.cache/paddle", "%LOCALAPPDATA%/torch_extensions"], [],
-         "Hugging Face、PyTorch、ModelScope 等下载的模型"),
+          "~/.u2net", "~/.paddlex", "~/.cache/paddle", "%LOCALAPPDATA%/torch_extensions",
+          "~/.triton", "~/.cache/vllm", "~/.cache/mlx"], ["vllm.exe", "mlx_lm.server.exe"],
+         "Hugging Face、PyTorch、ModelScope 等模型与本地推理编译缓存"),
     Tool("dev_cache", "MCP / 依赖缓存", "#d4a72c", [], ["node.exe", "uv.exe", "uvx.exe"],
          "MCP 服务器和 AI 工具依赖的 npm / uv / pip / Playwright 等缓存"),
     Tool("system", "崩溃转储", "#9c755f", [], []),
@@ -144,8 +159,9 @@ TOOL_MAP = {t.key: t for t in TOOLS}
 
 R = Rule
 CD = "%LOCALAPPDATA%/Claude-Data/*"  # Claude 桌面版数据目录（子目录名因安装而异）
-CD_BASES = [CD, "%APPDATA%/Claude", "%LOCALAPPDATA%/Packages/Claude_*/LocalCache/Roaming/Claude"]
+CD_BASES = [CD, "%APP_SUPPORT%/Claude", "%LOCALAPPDATA%/Packages/Claude_*/LocalCache/Roaming/Claude"]
 CODEX_PKG = "%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Roaming/Codex"
+CODEX_PROTECTED_GLOBS = ("*.sqlite", "*.sqlite-*", "*.sqlite3", "*.sqlite3-*", "memories*")
 CLAUDE_VENDOR_NOTE = ("Claude 官方建议优先在应用内清理：设置 > 此电脑 > 系统 > 存储，"
                       "或 帮助 > 故障排除 > 清除缓存并重启。在这里清理前请先完全退出 Claude。")
 
@@ -182,19 +198,21 @@ RULES = [
       "自动更新时下载的临时安装包。", "无影响。"),
     R("cc_mcp_logs", "claude_code", "MCP 日志", ["%LOCALAPPDATA%/claude-cli-nodejs/Cache"], "log", 1,
       "各项目 MCP 服务器的运行日志。", "无影响。", age_by="file", age=3),
-    R("cc_temp", "claude_code", "临时草稿区", ["%TEMP%/claude"], "temp", 2,
+    R("cc_temp", "claude_code", "临时草稿区", ["%TMP%/claude"], "temp", 2,
       "会话使用的临时目录（scratchpad）和后台任务输出。", "仅删除较早的会话目录，正在进行的会话不受影响。",
       age_by="entry", age=3),
 
     # ------------------------------------------------ Claude 桌面版
     R("cd_cache", "claude_desktop", "浏览器缓存",
-      sum((chromium_caches(b) for b in CD_BASES), []), "cache", 2,
+      sum((chromium_caches(b) for b in CD_BASES), []) + ["~/Library/Caches/com.anthropic.claudefordesktop*"],
+      "cache", 2,
       "桌面应用内置浏览器（Electron）的网页、代码和 GPU 缓存。", "下次打开会稍慢，缓存会重新生成。",
       note=CLAUDE_VENDOR_NOTE),
     R("cd_cache_backup", "claude_desktop", "缓存残留备份", [f"{CD}/*.backup-*"], "cache", 2,
       "之前修复/清理缓存时留下的备份目录。", "无影响。", mode="whole", note=CLAUDE_VENDOR_NOTE),
     R("cd_logs", "claude_desktop", "日志",
-      [f"{CD}/logs", "%LOCALAPPDATA%/Claude/logs", "%APPDATA%/Claude/logs"], "log", 1,
+      [f"{CD}/logs", "%LOCALAPPDATA%/Claude/logs", "%APP_SUPPORT%/Claude/logs", "~/Library/Logs/Claude"],
+      "log", 1,
       "桌面应用与 MCP 服务器的运行日志。", "无影响。", age_by="file", age=7),
     R("cd_crash", "claude_desktop", "崩溃报告", [f"{CD}/Crashpad", f"{CD}/sentry"], "crash", 1,
       "崩溃转储和错误上报缓存。", "无影响。"),
@@ -232,6 +250,10 @@ RULES = [
       "运行过程中的临时目录、临时 git 克隆和写入失败留下的临时状态文件。", "无影响。",
       mode="whole", age_by="entry", age=1),
     R("cx_cache", "codex", "缓存", ["~/.codex/cache"], "cache", 1, "Codex 的通用缓存。", "会自动重新生成。"),
+    R("cx_shell", "codex", "Shell 环境快照", ["~/.codex/shell_snapshots"], "temp", 1,
+      "启动命令环境时保存的临时 Shell 快照。", "新会话会重新生成。", age_by="file", age=3),
+    R("cx_turn_diff", "codex", "对话变更快照", ["~/.codex/turn-diff-snapshots"], "checkpoint", 2,
+      "每轮对话前后的文件变更快照。", "旧轮次可能无法再查看或回退变更。", age_by="entry", age=14),
     R("cx_worktrees", "codex", "任务工作树", ["~/.codex/worktrees"], "checkpoint", 3,
       "Codex 为后台任务创建的 git worktree，可能含有尚未合并的修改。",
       "未合并的修改会丢失，请先确认任务已完成。", age_by="entry", age=14),
@@ -241,7 +263,8 @@ RULES = [
       ["~/.cache/codex-runtimes/*.previous-*", "~/.cache/codex-runtimes/codex-runtime-install-*"],
       "version", 1, "升级后保留的上一版运行环境和未完成的安装目录。", "无影响。", mode="whole"),
     R("cx_desktop_cache", "codex", "桌面版浏览器缓存",
-      chromium_caches(f"{CODEX_PKG}/web/Codex") + chromium_caches(CODEX_PKG), "cache", 1,
+      chromium_caches(f"{CODEX_PKG}/web/Codex") + chromium_caches(CODEX_PKG)
+      + chromium_caches("%APP_SUPPORT%/Codex") + ["~/Library/Caches/com.openai.chat"], "cache", 1,
       "Codex 桌面版内置浏览器的网页、代码和 GPU 缓存。", "下次打开会稍慢，缓存会重新生成。"),
     R("cx_desktop_crash", "codex", "桌面版崩溃报告", [f"{CODEX_PKG}/web/Codex/Crashpad"], "crash", 1,
       "崩溃转储。", "无影响。"),
@@ -250,6 +273,14 @@ RULES = [
     R("gpt_cache", "chatgpt", "浏览器缓存",
       chromium_caches("%LOCALAPPDATA%/Packages/OpenAI.ChatGPT-Desktop_*/LocalCache/Roaming/ChatGPT"),
       "cache", 1, "ChatGPT 桌面版的网页与 GPU 缓存。", "会自动重新生成。"),
+
+    # ------------------------------------------------ Zed
+    R("zed_cache", "zed", "编辑器缓存",
+      ["%LOCALAPPDATA%/Zed/cache", "~/Library/Caches/Zed", "~/.cache/zed"], "cache", 1,
+      "编辑器运行时生成的缓存。", "下次启动时重新生成。"),
+    R("zed_logs", "zed", "日志",
+      ["%LOCALAPPDATA%/Zed/logs", "~/Library/Logs/Zed", "~/.local/share/zed/logs"], "log", 1,
+      "编辑器运行日志。", "无影响。", age_by="file", age=7),
 
     # ------------------------------------------------ Antigravity / Gemini
     R("ag_recordings", "antigravity", "浏览器操作录像", ["~/.gemini/antigravity/browser_recordings"],
@@ -303,7 +334,7 @@ RULES = [
       "LM Studio 下载的大模型文件。", "需要时重新下载。", note="建议在 LM Studio 的“我的模型”中按需删除。"),
     R("lm_logs", "lmstudio", "服务日志", ["~/.lmstudio/server-logs", "~/.cache/lm-studio/server-logs"],
       "log", 1, "本地服务器日志。", "无影响。", age_by="file", age=7),
-    R("lm_cache", "lmstudio", "浏览器缓存", chromium_caches("%APPDATA%/LM Studio"), "cache", 1,
+    R("lm_cache", "lmstudio", "浏览器缓存", chromium_caches("%APP_SUPPORT%/LM Studio"), "cache", 1,
       "应用界面缓存。", "会自动重新生成。"),
     R("hf_hub", "model_hub", "Hugging Face 模型",
       ["~/.cache/huggingface/hub", "~/.cache/huggingface/datasets"], "model", 3,
@@ -316,6 +347,9 @@ RULES = [
     R("torch_kernels", "model_hub", "PyTorch 编译缓存",
       ["~/.cache/torch/kernels", "%LOCALAPPDATA%/torch_extensions"], "cache", 2,
       "自定义算子与内核的编译结果。", "下次运行时重新编译。"),
+    R("inference_cache", "model_hub", "GPU / 推理编译缓存",
+      ["~/.triton/cache", "~/.cache/vllm", "~/.cache/mlx"], "cache", 2,
+      "Triton、vLLM、MLX 的本地推理与编译缓存。", "下次推理可能需要重新编译或下载缓存。"),
     R("ms_models", "model_hub", "ModelScope 模型", ["~/.cache/modelscope"], "model", 3,
       "魔搭社区下载的模型。", "需要时重新下载。"),
     R("misc_models", "model_hub", "其他模型权重",
@@ -323,23 +357,25 @@ RULES = [
       "Whisper、rembg、PaddleOCR 等工具下载的模型。", "需要时重新下载。"),
 
     # ------------------------------------------------ MCP / 依赖缓存
-    R("npx", "dev_cache", "npx 临时包（MCP）", ["%LOCALAPPDATA%/npm-cache/_npx"], "package", 1,
+    R("npx", "dev_cache", "npx 临时包（MCP）", ["%LOCALAPPDATA%/npm-cache/_npx", "~/.npm/_npx"], "package", 1,
       "用 npx 启动 MCP 服务器时下载的包。", "下次启动时自动重新下载。正在运行的 MCP 可能需要重启。",
       age_by="entry", age=7),
     R("npm_cache", "dev_cache", "npm 下载缓存",
-      ["%LOCALAPPDATA%/npm-cache/_cacache", "%LOCALAPPDATA%/npm-cache/_logs"], "package", 1,
+      ["%LOCALAPPDATA%/npm-cache/_cacache", "%LOCALAPPDATA%/npm-cache/_logs", "~/.npm/_cacache", "~/.npm/_logs"],
+      "package", 1,
       "npm 安装依赖时的下载缓存和日志。", "下次安装时重新下载。"),
-    R("uv_cache", "dev_cache", "uv / uvx 缓存", ["%LOCALAPPDATA%/uv/cache"], "package", 1,
+    R("uv_cache", "dev_cache", "uv / uvx 缓存", ["%LOCALAPPDATA%/uv/cache"] + posix_caches("uv"), "package", 1,
       "uv 和 uvx（很多 Python MCP 服务器用它启动）的包缓存。", "下次运行时重新下载。正在运行的 MCP 可能需要重启。",
       note="也可以在终端运行 uv cache clean。"),
-    R("pip_cache", "dev_cache", "pip 缓存", ["%LOCALAPPDATA%/pip/cache"], "package", 1,
+    R("pip_cache", "dev_cache", "pip 缓存", ["%LOCALAPPDATA%/pip/cache"] + posix_caches("pip"), "package", 1,
       "pip 安装时的下载缓存。", "无影响。"),
-    R("pnpm_cache", "dev_cache", "pnpm 缓存", ["%LOCALAPPDATA%/pnpm-cache"], "package", 1,
+    R("pnpm_cache", "dev_cache", "pnpm 缓存", ["%LOCALAPPDATA%/pnpm-cache"] + posix_caches("pnpm"), "package", 1,
       "pnpm 的元数据缓存。", "无影响。"),
     R("bun_cache", "dev_cache", "bun 缓存", ["~/.bun/install/cache"], "package", 1,
       "bun 安装依赖时的缓存。", "无影响。"),
     R("playwright", "dev_cache", "Playwright 浏览器",
-      ["%LOCALAPPDATA%/ms-playwright", "%LOCALAPPDATA%/ms-playwright-go"], "runtime", 1,
+      ["%LOCALAPPDATA%/ms-playwright", "%LOCALAPPDATA%/ms-playwright-go"] + posix_caches("ms-playwright"),
+      "runtime", 1,
       "Playwright MCP / 浏览器自动化下载的浏览器，每次升级会留下旧版本。", "保留每种浏览器的最新版本。",
       mode="old_versions"),
     R("puppeteer", "dev_cache", "Puppeteer 浏览器", ["~/.cache/puppeteer/*"], "runtime", 1,
@@ -364,9 +400,19 @@ RULES = [
 ]
 
 
+for _tool, _bases in (("cherry_studio", CHERRY_BASES), ("chatbox", CHATBOX_BASES)):
+    RULES.extend([
+        R(f"{_tool}_cache", _tool, "浏览器缓存", [p for base in _bases for p in chromium_caches(base)],
+          "cache", 1, "桌面版内置浏览器的网页、代码和 GPU 缓存。", "会自动重新生成。"),
+        R(f"{_tool}_logs", _tool, "日志",
+          [f"{base}/logs" for base in _bases] + [f"~/Library/Logs/{TOOL_MAP[_tool].name}"],
+          "log", 1, "桌面应用运行日志。", "无影响。", age_by="file", age=7),
+    ])
+
+
 def editor_rules(tool, app, ext_dir):
     """VS Code 系编辑器（Cursor、Windsurf、Trae、Kiro…）的通用规则。"""
-    base = f"%APPDATA%/{app}"
+    base = f"%APP_SUPPORT%/{app}"
     gs = f"{base}/User/globalStorage"
     caches = chromium_caches(base) + [f"{base}/CachedData", f"{base}/CachedExtensionVSIXs",
                                       f"{base}/CachedProfilesData", f"{base}/CachedConfigurations"]
@@ -422,9 +468,11 @@ UNKNOWN_KEYWORDS = (
     "kiro", "cline", "roo-", "continue", "opencode", "aider", "qwen", "kimi", "deepseek", "tabnine",
     "cody", "sourcegraph", "zcode", "codebuddy", "lingma", "comate", "marscode", "qoder", "mcp",
     "llm", "whisper", "torch", "modelscope", "paddle", "cherry", "chatbox", "gpt", "agent",
+    "zed", "goose", "augment", "amp", "vllm", "comfyui", "litellm", "dify", "openwebui",
 )
 UNKNOWN_SCAN_DIRS = ["~", "%APPDATA%", "%LOCALAPPDATA%", "~/.cache", "~/.local/share",
-                     "%LOCALAPPDATA%/Packages"]
+                     "%LOCALAPPDATA%/Packages", "~/Library/Application Support", "~/Library/Caches",
+                     "~/.config", "%APP_SUPPORT%", "%APP_CACHE%"]
 UNKNOWN_MIN_SIZE = 20 * 1024 * 1024
 
 # 清理目标本身叫这些名字时一律跳过（额外保险，只检查目标这一层）

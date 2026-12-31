@@ -3,47 +3,23 @@
     python -m unittest discover -s tests -v
 """
 import os
-import shutil
-import sys
-import tempfile
 import time
 import unittest
+from pathlib import Path
+from unittest.mock import call, patch
+from urllib.parse import quote_from_bytes
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-DAY = 86400
-
-
-def write(path, size=1000, age_days=0):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(b"x" * size)
-    t = time.time() - age_days * DAY
-    os.utime(path, (t, t))
+from fixtures_cleaner import DAY, FakeHome, write
+from aicleaner import engine, fsutil, paths, scanner
+from aicleaner.rules import AGE_STEPS, PROTECTED_NAMES, RULE_MAP, RULES
 
 
-class FakeHome(unittest.TestCase):
-    def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="aiclean-test-")
-        os.environ["AICLEAN_FAKE_ROOT"] = self.root
-        self.home = os.path.join(self.root, "home")
-        self.local = os.path.join(self.home, "AppData", "Local")
-        self.roaming = os.path.join(self.home, "AppData", "Roaming")
-        os.makedirs(self.local)
-        os.makedirs(self.roaming)
-
-    def tearDown(self):
-        os.environ.pop("AICLEAN_FAKE_ROOT", None)
-        shutil.rmtree(self.root, ignore_errors=True)
-
-    def h(self, *parts):
-        return os.path.join(self.home, *parts)
-
-    def clean(self, rule_id, age=None, mode="delete"):
-        from aicleaner.cleaner import Cleaner
-        from aicleaner.rules import RULE_MAP
-        age = RULE_MAP[rule_id].age if age is None else age
-        return Cleaner().run([{"id": rule_id, "age": age}], mode)[0]
+def link_directory(target, link):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(target, link)
+    else:
+        os.symlink(target, link, target_is_directory=True)
 
 
 class TestRules(FakeHome):
@@ -52,30 +28,29 @@ class TestRules(FakeHome):
         write(os.path.join(proj, "old.jsonl"), 500, age_days=60)
         write(os.path.join(proj, "new.jsonl"), 500, age_days=1)
         write(os.path.join(proj, "12345678-1234-1234-1234-123456789012", "subagents", "a.jsonl"), 300, 90)
-        write(os.path.join(proj, "memory", "MEMORY.md"), 100, age_days=400)
+        write(os.path.join(proj, "Memory", "MEMORY.md"), 100, age_days=400)
         write(os.path.join(proj, "notes.txt"), 100, age_days=400)  # 不匹配 pattern，保留
 
-        from aicleaner import engine
-        from aicleaner.rules import RULE_MAP
         stats = engine.scan_rule(RULE_MAP["cc_projects"])
         self.assertEqual(stats["total"], 1500)
         self.assertEqual(stats["buckets"][0], 1300)   # 不限时间：全部会话
-        self.assertEqual(stats["buckets"][5], 800)    # 30 天前
+        self.assertEqual(stats["buckets"][AGE_STEPS.index(30)], 800)    # 30 天前
 
         r = self.clean("cc_projects", age=30)
         self.assertEqual(r["freed"], 800)
         self.assertFalse(os.path.exists(os.path.join(proj, "old.jsonl")))
         self.assertTrue(os.path.exists(os.path.join(proj, "new.jsonl")))
-        self.assertTrue(os.path.exists(os.path.join(proj, "memory", "MEMORY.md")))
+        self.assertTrue(os.path.exists(os.path.join(proj, "Memory", "MEMORY.md")))
         self.assertTrue(os.path.exists(os.path.join(proj, "notes.txt")))
 
     def test_old_versions_keep_newest(self):
         vdir = self.h(".local", "share", "claude", "versions")
         for v in ("2.1.9", "2.1.10", "2.0.99"):
             write(os.path.join(vdir, v), 100)
+        write(os.path.join(vdir, "2.1.10-rc.1"), 100, age_days=-1)
         r = self.clean("cc_versions")
         self.assertEqual(sorted(os.listdir(vdir)), ["2.1.10"])
-        self.assertEqual(r["freed"], 200)
+        self.assertEqual(r["freed"], 300)
 
     def test_extension_versions_grouped(self):
         ext = self.h(".vscode", "extensions")
@@ -100,7 +75,7 @@ class TestRules(FakeHome):
         self.assertTrue(os.path.exists(os.path.join(s, "10", "20", "keep.sqlite")))
 
     def test_chromium_cache_contents_only(self):
-        base = os.path.join(self.roaming, "Cursor")
+        base = paths.expand_one("%APP_SUPPORT%/Cursor")
         write(os.path.join(base, "Cache", "Cache_Data", "f_0001"), 700)
         write(os.path.join(base, "User", "settings.json"), 10)
         self.clean("cursor_cache")
@@ -109,20 +84,37 @@ class TestRules(FakeHome):
         self.assertTrue(os.path.exists(os.path.join(base, "User", "settings.json")))
 
     def test_junction_target_survives(self):
-        import _winapi
         outside = os.path.join(self.root, "outside")
         write(os.path.join(outside, "precious.bin"), 999)
         npx = os.path.join(self.local, "npm-cache", "_npx")
         write(os.path.join(npx, "abc", "node_modules", "x.js"), 100, age_days=30)
         link = os.path.join(npx, "abc", "node_modules", "linked")
-        _winapi.CreateJunction(outside, link)
+        link_directory(outside, link)
+        self.assertTrue(engine.is_safe_target(link))
+        self.assertFalse(engine.is_safe_target(os.path.join(link, "precious.bin")))
         os.utime(os.path.join(npx, "abc"), (time.time() - 30 * DAY,) * 2)
         self.clean("npx", age=0)
         self.assertTrue(os.path.exists(os.path.join(outside, "precious.bin")))
         self.assertFalse(os.path.exists(os.path.join(npx, "abc")))
 
+    def test_expand_rejects_linked_parents_but_can_remove_leaf_link(self):
+        outside = os.path.join(self.root, "outside")
+        precious = os.path.join(outside, "precious.bin")
+        write(precious, 999)
+        link = self.h(".claude", "cache", "link")
+        os.makedirs(os.path.dirname(link))
+        link_directory(outside, link)
+
+        self.assertEqual(paths.expand("~/.claude/cache/link/precious.bin"), [])
+        self.assertEqual(paths.expand("~/.claude/cache/*/*.bin"), [])
+        self.assertFalse(engine.is_safe_target(os.path.join(link, "precious.bin")))
+        self.assertEqual(paths.expand("~/.claude/cache/*"), [link])
+        self.assertTrue(engine.is_safe_target(link))
+        self.assertEqual(self.clean("cc_cache")["removed"], 1)
+        self.assertFalse(os.path.lexists(link))
+        self.assertEqual(Path(precious).read_bytes(), b"x" * 999)
+
     def test_safety_guard(self):
-        from aicleaner import engine
         self.assertFalse(engine.is_safe_target(self.home))
         self.assertFalse(engine.is_safe_target(self.local))
         self.assertFalse(engine.is_safe_target(self.roaming))
@@ -138,6 +130,97 @@ class TestRules(FakeHome):
         self.assertTrue(os.path.exists(self.h(".claude", "cache", "settings.json")))
         self.assertFalse(os.path.exists(self.h(".claude", "cache", "changelog.md")))
 
+    def test_file_age_skips_nested_protected_files_and_codex_memories(self):
+        root = Path(self.h(".codex", "log", "archive", "session"))
+        protected = [root / "nested" / name.upper() for name in PROTECTED_NAMES]
+        protected.extend(root / name for name in (
+            "state.sqlite", "state.sqlite-wal", "data.sqlite3", "memories/child/notes.md",
+            "Memories-old/backup.txt", "AUTH.json", "config.toml", "secrets/keep.log",
+        ))
+        for path in protected:
+            write(path, 100, age_days=60)
+        empty_memory = root / "memories-empty"
+        empty_memory.mkdir()
+        write(root / "old.log", 30, age_days=60)
+        write(root / "recent.log", 5, age_days=1)
+
+        rule = RULE_MAP["cx_logs"]
+        stats = engine.scan_rule(rule)
+        self.assertEqual((stats["total"], stats["files"]), (35, 2))
+        self.assertEqual(stats["buckets"][AGE_STEPS.index(30)], 30)
+        preview = engine.preview(rule, 30)
+        self.assertEqual((preview["count"], preview["size"]), (1, 30))
+        self.assertEqual(self.clean("cx_logs", age=30)["freed"], 30)
+        self.assertFalse((root / "old.log").exists())
+        self.assertTrue((root / "recent.log").exists())
+        for path in protected:
+            self.assertEqual(path.read_bytes(), b"x" * 100)
+        self.assertTrue(empty_memory.is_dir())
+
+    def test_non_codex_file_age_preserves_protected_subtrees(self):
+        root = Path(self.local, "Zed", "logs", "archive", "session")
+        write(root / "SeCrEtS" / "keep.log", 50, age_days=60)
+        write(root / "SETTINGS.JSON", 60, age_days=60)
+        (root / "credentials").mkdir()
+        write(root / "old.log", 20, age_days=60)
+        rule = RULE_MAP["zed_logs"]
+        self.assertEqual(engine.scan_rule(rule)["buckets"][0], 20)
+        self.assertEqual(engine.preview(rule, 0)["size"], 20)
+        self.assertEqual(self.clean("zed_logs")["freed"], 20)
+        self.assertTrue((root / "SeCrEtS" / "keep.log").is_file())
+        self.assertTrue((root / "SETTINGS.JSON").is_file())
+        self.assertTrue((root / "credentials").is_dir())
+        self.assertFalse((root / "old.log").exists())
+
+    def test_single_unit_top_ten(self):
+        # files、whole（整项清理及按文件年龄清理）都应给出相对路径明细。
+        for rule_id, directory, ext in (
+            ("cx_sessions", "sessions", "jsonl"),
+            ("cx_tmp", "tmp/project", "bin"),
+            ("cx_logs", "log", "log"),
+        ):
+            with self.subTest(rule=rule_id):
+                root = self.h(".codex", directory)
+                for i in range(1, 13):
+                    write(os.path.join(root, "sub", f"{i}.{ext}"), i, age_days=60)
+                if rule_id == "cx_sessions":
+                    write(os.path.join(root, "unrelated.bin"), 999)
+                stats = engine.scan_rule(RULE_MAP[rule_id])
+                self.assertEqual((stats["total"], stats["files"]), (78, 12))
+                self.assertEqual([(x["name"], x["size"]) for x in stats["top"]],
+                                 [(os.path.join("sub", f"{i}.{ext}"), i) for i in range(12, 2, -1)])
+
+    def test_preview_counts_blocks_and_does_not_modify_files(self):
+        # 备份通常是文件；同名规则若命中 home 下一级目录，最后的安全检查应拦截。
+        write(self.h(".claude.json.backup-blocked", "keep"), 500)
+        write(self.h(".claude", "backups", "old", "a"), 40)
+        write(self.h(".claude", "backups", "old", "b"), 60)
+        write(self.h(".codex", "sessions", "a.jsonl"), 30, age_days=60)
+        write(self.h(".codex", "sessions", "b.jsonl"), 20, age_days=60)
+        write(self.h(".codex", "sessions", "c.jsonl"), 90, age_days=1)
+
+        before = self.snapshot()
+        backup = engine.preview(RULE_MAP["cc_backups"], 0)
+        self.assertEqual((backup["count"], backup["size"], backup["blocked"]), (1, 100, 1))
+        self.assertEqual(backup["samples"], [{"path": os.path.join("~", ".claude", "backups", "old"),
+                                              "size": 100}])
+        batch = engine.preview_many([{"id": "cc_backups", "age": 0},
+                                     {"id": "cx_sessions", "age": 30}], limit=1)
+        self.assertEqual((batch["count"], batch["size"], batch["blocked"]), (3, 150, 1))
+        self.assertEqual(batch["items"][0], backup)
+        self.assertEqual(batch["items"][1]["samples"],
+                         [{"path": os.path.join("~", ".codex", "sessions", "a.jsonl"), "size": 30}])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_contents_exclude_case(self):
+        # gm_tmp 没有 pattern 限制，只有大小写无关的 exclude 能保留 BiN。
+        write(self.h(".gemini", "tmp", "BiN", "tool"), 40)
+        write(self.h(".gemini", "tmp", "project", "chat"), 90)
+        stats = engine.scan_rule(RULE_MAP["gm_tmp"])
+        self.assertEqual((stats["total"], stats["buckets"][0]), (130, 90))
+        self.assertEqual(self.clean("gm_tmp", age=0)["freed"], 90)
+        self.assertTrue(os.path.isfile(self.h(".gemini", "tmp", "BiN", "tool")))
+
     def test_keep_priority_rules_never_cleaned(self):
         from aicleaner.cleaner import Cleaner
         write(self.h(".codex", "auth.json"), 10)
@@ -146,13 +229,12 @@ class TestRules(FakeHome):
         self.assertTrue(os.path.exists(self.h(".codex", "auth.json")))
 
     def test_rest_not_double_counted(self):
-        from aicleaner.scanner import Scanner
         write(self.h(".codex", "log", "codex-tui.log"), 300, age_days=10)
         write(self.h(".codex", "state_5.sqlite"), 5000)
         write(self.h(".gemini", "tmp", "abc", "chat.json"), 200, age_days=40)
         write(self.h(".gemini", "antigravity", "conversations", "c1.pb"), 800, age_days=90)
         write(self.h(".gemini", "settings.json"), 7)
-        res = Scanner().scan()
+        res = scanner.Scanner().scan()
         by_id = {i["id"]: i for i in res["items"]}
         self.assertEqual(by_id["cx_logs"]["total"], 300)
         self.assertEqual(by_id["codex__rest"]["total"], 5000)
@@ -161,43 +243,196 @@ class TestRules(FakeHome):
         self.assertEqual(by_id["gemini__rest"]["total"], 7)
         self.assertEqual(sum(i["total"] for i in res["items"]), 300 + 5000 + 200 + 800 + 7)
 
+    @patch.object(scanner, "UNKNOWN_MIN_SIZE", 100)
     def test_unknown_ai_folder_detected(self):
-        from aicleaner import rules
-        from aicleaner.scanner import Scanner
-        old = rules.UNKNOWN_MIN_SIZE
-        import aicleaner.scanner as sc
-        sc.UNKNOWN_MIN_SIZE = 100
-        try:
-            write(os.path.join(self.roaming, "SuperLLM Studio", "blob.bin"), 500)
-            write(os.path.join(self.roaming, "Photoshop", "blob.bin"), 500)
-            res = Scanner().scan()
-            names = [i["name"] for i in res["items"] if i["priority"] == 5]
-            self.assertEqual(names, ["SuperLLM Studio"])
-        finally:
-            sc.UNKNOWN_MIN_SIZE = old
+        write(os.path.join(self.roaming, "SuperLLM Studio", "blob.bin"), 500)
+        write(os.path.join(self.roaming, "Photoshop", "blob.bin"), 500)
+        res = scanner.Scanner().scan()
+        names = [i["name"] for i in res["items"] if i["priority"] == 5]
+        self.assertEqual(names, ["SuperLLM Studio"])
+
+
+class TestPlatforms(FakeHome):
+    def platform_env(self, platform):
+        return patch.dict(os.environ, AICLEAN_FAKE_PLATFORM=platform,
+                          AICLEAN_FAKE_ROOT=os.path.join(self.root, platform))
 
     def test_no_overlapping_rules(self):
         """任意两条规则覆盖的路径不能互相包含，否则会重复统计。"""
-        from aicleaner import engine, paths
-        from aicleaner.rules import RULES
-        for r in RULES:  # 为每条规则造出它的路径
-            for p in r.paths:
-                q = paths.expand_one(p).replace("*", "x")
-                if r.mode in ("files", "old_versions") or r.mode == "contents":
-                    os.makedirs(q, exist_ok=True)
-                else:
-                    write(q, 1)
-        cov = []
-        for r in RULES:
-            _, c = engine.units(r)
-            cov += [(paths.norm_key(p), r.id) for p in c]
-        for a, ra in cov:
-            for b, rb in cov:
-                if ra != rb:
-                    self.assertFalse(a == b or a.startswith(b + os.sep), f"{ra} 与 {rb} 重叠: {a}")
+        for platform in ("windows", "macos", "linux"):
+            with self.subTest(platform=platform), self.platform_env(platform):
+                for rule in RULES:
+                    for pattern in rule.paths:
+                        sample = pattern.replace("*", "x").replace("[Cc]", "C")
+                        root = paths.expand_one(sample)
+                        self.assertTrue(paths.is_within(root, self.root), root)
+                        if rule.mode == "whole":
+                            write(root, 1)
+                        elif rule.mode == "old_versions":
+                            # 版本规则只覆盖实际能解析的版本子项。
+                            write(os.path.join(root, "pkg-1.0.0"), 1)
+                        else:
+                            os.makedirs(root, exist_ok=True)
+
+                owners = {}
+                for rule in RULES:
+                    _, covered = engine.units(rule)
+                    self.assertTrue(covered, f"{rule.id} 未命中任何夹具")
+                    for path in covered:
+                        key = Path(paths.norm_key(path))
+                        self.assertEqual(owners.setdefault(key, rule.id), rule.id, str(key))
+                for path, owner in owners.items():
+                    for parent in path.parents:
+                        if parent in owners:
+                            self.assertEqual(owner, owners[parent], f"{path} 与 {parent} 重叠")
+
+    def test_tool_and_package_paths(self):
+        # 用各平台的真实布局拼出夹具，避免用被测函数本身生成期望结果。
+        for platform, support, zed, cache in (
+            ("windows", "AppData/Roaming", "AppData/Local/Zed/cache", "AppData/Local"),
+            ("macos", "Library/Application Support", "Library/Caches/Zed", "Library/Caches"),
+            ("linux", ".config", ".cache/zed", ".cache"),
+        ):
+            with self.subTest(platform=platform), self.platform_env(platform):
+                home = Path(self.root, platform, "home")
+                samples = {
+                    "lm_cache": [f"{support}/LM Studio/Code Cache/a"],
+                    "lm_models": [".lmstudio/models/a", ".cache/lm-studio/models/b"],
+                    "lm_logs": [".cache/lm-studio/server-logs/a.log"],
+                    "zed_cache": [f"{zed}/a"],
+                    "cherry_studio_cache": [f"{support}/Cherry Studio/GPUCache/a"],
+                    "chatbox_cache": [f"{support}/chatbox/Cache/a"],
+                    "cx_shell": [".codex/shell_snapshots/a.sh"],
+                    "cx_turn_diff": [".codex/turn-diff-snapshots/turn/a"],
+                    "inference_cache": [".triton/cache/a", ".cache/vllm/b", ".cache/mlx/c"],
+                    "npx": [".npm/_npx/a"],
+                    "npm_cache": [".npm/_cacache/a"],
+                    "playwright": [f"{cache}/ms-playwright/chromium-1140/browser"],
+                }
+                for pkg in ("uv", "pip", "pnpm"):
+                    directory = {"uv": "uv/cache", "pip": "pip/cache", "pnpm": "pnpm-cache"}
+                    folder = directory[pkg] if platform == "windows" else pkg
+                    samples[f"{pkg}_cache"] = [f"{cache}/{folder}/a"]
+                for names in samples.values():
+                    for name in names:
+                        write(home / name, 13, age_days=60)
+                result = scanner.Scanner().scan()
+                self.assertEqual(result["disk"]["platform"], platform)
+                self.assertEqual({i["id"]: i["total"] for i in result["items"]},
+                                 {key: len(names) * 13 for key, names in samples.items()})
+
+
+class TestFilesystem(FakeHome):
+    def test_skip_paths_prunes_only_matching_entries(self):
+        skip = self.h("a", "cache")
+        file = self.h("a", "b", "ignore")
+        keep = self.h("a", "cache2", "keep")
+        other = self.h("other", "cache", "data")
+        write(os.path.join(skip, "nested", "ignored"), 100)
+        write(file, 100)
+        write(keep, 9)
+        write(other, 11)
+        keys = {paths.norm_key(p) for p in (skip, file)}
+        index = fsutil.SkipPaths(keys)
+        for excluded in (keys, index):
+            seen, dirs = [], []
+            size, count, _ = fsutil.walk(self.home, lambda p, s, m, d: seen.append((p, d)),
+                                         skip=excluded, on_dir=dirs.append)
+            self.assertEqual((size, count), (20, 2))
+            self.assertCountEqual(seen, [(keep, 3), (other, 3)])
+            self.assertNotIn(skip, dirs)
+        self.assertEqual(fsutil.walk(self.h("a"), skip=index)[:2], (9, 1))
+
+    def test_recycle_collision_and_trashinfo(self):
+        for platform in ("macos", "windows", "linux"):
+            root = Path(self.root, platform)
+            with self.subTest(platform=platform), patch.dict(
+                os.environ, AICLEAN_FAKE_PLATFORM=platform, AICLEAN_FAKE_ROOT=str(root)
+            ):
+                source = root / "home/.claude/cache/缓存 #1.bin"
+                for size in (10, 20):
+                    write(source, size)
+                    report = self.clean("cc_cache", mode="recycle")
+                    self.assertEqual((report["freed"], report["failed"]), (size, 0))
+                    self.assertFalse(source.exists())
+                trash = root / "Trash"
+                files = trash / "files" if platform == "linux" else trash
+                self.assertEqual((files / source.name).read_bytes(), b"x" * 10)
+                self.assertCountEqual([p.stat().st_size for p in files.iterdir()], [10, 20])
+                if platform == "linux":
+                    records = list((trash / "info").iterdir())
+                    self.assertCountEqual([p.name for p in records],
+                                          [p.name + ".trashinfo" for p in files.iterdir()])
+                    for record in records:
+                        title, path, date = record.read_text(encoding="utf-8").splitlines()
+                        self.assertEqual(title, "[Trash Info]")
+                        self.assertEqual(path, "Path=" + quote_from_bytes(os.fsencode(source)))
+                        self.assertRegex(date, r"^DeletionDate=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+
+    @patch.dict(os.environ, AICLEAN_FAKE_PLATFORM="linux")
+    def test_failed_recycle_rolls_back_only_new_metadata_and_never_deletes(self):
+        source = Path(self.h(".claude", "cache", "data"))
+        write(source, 25)
+        info = Path(self.root, "Trash", "info")
+        write(info / "data.trashinfo", 5)
+        with patch.object(fsutil, "_rename_exclusive", side_effect=PermissionError("busy")) as move:
+            report = self.clean("cc_cache", mode="recycle")
+        move.assert_called_once()
+        self.assertEqual((report["failed"], report["removed"], report["freed"]), (1, 0, 0))
+        self.assertEqual(source.read_bytes(), b"x" * 25)
+        self.assertEqual(list(info.iterdir()), [info / "data.trashinfo"])
+        self.assertEqual((info / "data.trashinfo").read_bytes(), b"x" * 5)
+
+    def test_windows_partial_batch_retries_remaining_items_only(self):
+        items = [(self.h("cache", name), size) for name, size in (("a", 10), ("b", 20), ("c", 30))]
+        for path, size in items:
+            write(path, size)
+
+        def fake_shell(chunk):
+            # 批次仅成功移动 a；逐项重试时 b 成功、c 仍被占用。
+            path, _ = chunk[0]
+            if path != items[2][0]:
+                os.rename(path, path + ".trashed")
+            return 0 if chunk == [items[1]] else 1
+
+        result = fsutil.Result()
+        with patch.object(fsutil, "_shell_delete", side_effect=fake_shell) as shell:
+            fsutil._recycle_windows(items, result, batch=3)
+        self.assertEqual(shell.call_args_list, [call(items), call([items[1]]), call([items[2]])])
+        self.assertEqual((result.removed, result.freed, result.failed), (2, 30, 1))
+        self.assertEqual(Path(items[2][0]).read_bytes(), b"x" * 30)
+
+
+class TestRunningProcesses(unittest.TestCase):
+    @patch.object(scanner.subprocess, "run")
+    def test_parses_tasklist_and_ps(self, run):
+        for platform, output, expected in (
+            ("windows", '"Cursor.EXE","20","Console","1","1,240 K"\r\n"Foo, Bar.exe","9"\r\n',
+             {"cursor", "foo, bar"}),
+            ("macos", "/Applications/Visual Studio Code.app/Contents/MacOS/Electron\n/usr/bin/zed\n",
+             {"visual studio code", "electron", "zed"}),
+            ("linux", "  /usr/local/bin/vllm\nzed-editor\n\n", {"vllm", "zed-editor"}),
+        ):
+            windows = platform == "windows"
+            run.return_value.stdout = output
+            with self.subTest(platform=platform), patch.object(scanner.os, "name", "nt" if windows else "posix"):
+                names = scanner.running_processes()
+                cmd = ["tasklist", "/fo", "csv", "/nh"] if windows else ["ps", "-A", "-o", "comm="]
+                self.assertEqual(run.call_args.args[0], cmd)
+                self.assertEqual(names, expected | {name + ".exe" for name in expected})
 
 
 class TestVersionParse(unittest.TestCase):
+    def test_stable_and_prerelease_sort_keys(self):
+        stable = engine.parse_version("app-2.1.10", sort_key=True)
+        for suffix in ("-rc.1", "-alpha2", "-BETA", "-preview"):
+            name = "app-2.1.10" + suffix
+            with self.subTest(name=name):
+                self.assertEqual(engine.parse_version(name), ("app", (2, 1, 10)))
+                self.assertEqual(engine.parse_version(name, sort_key=False), engine.parse_version(name))
+                self.assertGreater(stable, engine.parse_version(name, sort_key=True))
+        self.assertLess(stable, engine.parse_version("app-2.1.11-rc.1", sort_key=True))
+
     def test_parse(self):
         from aicleaner.engine import parse_version
         self.assertEqual(parse_version("2.1.304"), ("", (2, 1, 304)))
