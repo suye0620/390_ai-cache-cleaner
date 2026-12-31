@@ -112,6 +112,7 @@ class TestAgentCLI(AgentHome):
         raw = self.cli("--describe")
         self.assertLess(len(raw.encode()), 4096)
         manifest = json.loads(raw)
+        self.assertEqual(manifest["name"], "Prune")
         self.assertEqual(manifest["schema_version"], "1.0")
         self.assertEqual(set(manifest["exit_codes"]), set("0123"))
         self.assertEqual(len(manifest["workflow"]), 3)
@@ -144,7 +145,7 @@ class TestAgentCLI(AgentHome):
 
     def test_markdown_actions_stay_in_scope(self):
         md = self.cli("--format", "agent-md", "--tool", "codex", "--json", running=True)
-        self.assertTrue(md.startswith("# AI"))
+        self.assertEqual(md.splitlines()[0], "# Prune · AI 空间扫描报告")
         for label in ("优先级", "建议清理", "运行中", "--save-plan", "--inspect", "推荐下一步"):
             self.assertIn(label, md)
         self.assertNotIn("cc_cache", md)
@@ -390,7 +391,7 @@ class TestMCP(AgentHome):
         init, ping, listing, scan, inspect, running, plan = [r["result"] for r in responses]
         self.assertEqual(init["protocolVersion"], "2025-06-18")
         self.assertEqual(init["capabilities"], {"tools": {}})
-        self.assertIn("serverInfo", init)
+        self.assertEqual(init["serverInfo"], {"name": "prune", "version": "2.0.0"})
         self.assertEqual(ping, {})
         tools = listing["tools"]
         self.assertCountEqual([t["name"] for t in tools], [

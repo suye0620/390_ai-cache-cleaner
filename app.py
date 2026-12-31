@@ -1,4 +1,4 @@
-"""AI 缓存清理 - 启动入口。
+"""Prune · AI 空间修剪 — 启动入口。
 
     python app.py            打开桌面窗口（需要 pywebview，否则自动用浏览器）
     python app.py --browser  用默认浏览器打开
@@ -270,9 +270,9 @@ class _Parser(argparse.ArgumentParser):
 
 
 def main():
-    from aicleaner import APP_NAME, __version__, agent
+    from aicleaner import APP_NAME, APP_TITLE, __version__, agent
 
-    ap = _Parser(description=APP_NAME, allow_abbrev=False)
+    ap = _Parser(description=APP_TITLE, allow_abbrev=False)
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     options = {value.partition("=")[0] for value in sys.argv[1:]}
     if options & {"--help", "-h", "--version"} and options & {"--mcp", "--describe", "--json", "--format"}:
@@ -321,7 +321,7 @@ def main():
         except ImportError:
             webview = None
     if webview:
-        webview.create_window(APP_NAME, url, width=1360, height=880, min_size=(960, 640))
+        webview.create_window(APP_TITLE, url, width=1360, height=880, min_size=(960, 640))
         webview.start()
     else:
         print(f"{APP_NAME} 已启动：{url}  （按 Ctrl+C 退出）", flush=True)

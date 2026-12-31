@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import APP_NAME, __version__, artifacts, engine, fsutil, paths, sessions
+from . import APP_NAME, REPORT_TITLE, __version__, artifacts, engine, fsutil, paths, sessions
 from .cleaner import Cleaner
 from .fsutil import format_size as fmt
 from .rules import AGE_STEPS, CATEGORIES, PRIORITIES, RULE_MAP, RULES, TOOL_MAP
@@ -277,7 +277,7 @@ def _display(text):
 
 def _scan_markdown(summary, items, *, detail=False, verbose=False):
     s, disk = summary, summary["disk"]
-    lines = ["# AI 缓存扫描", "",
+    lines = [f"# {REPORT_TITLE}", "",
              f"共 {s['matched_items']} 项，合计 **{s['total_human']}**；"
              f"{disk['drive']} 可用 {disk['free_human']}。用时 {s['elapsed_sec']} 秒。", "",
              "| 优先级 | 项数 | 总占用 | 可清理 |", "| --- | ---: | ---: | ---: |"]

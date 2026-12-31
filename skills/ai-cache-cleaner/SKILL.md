@@ -1,11 +1,11 @@
 ---
 name: ai-cache-cleaner
-description: 清理 AI 缓存、排查磁盘占用、审计目录和跨工具会话产物；经授权脱敏 Review 聊天记录、评估重要性，精选计划并另行确认回收。
+description: 使用 Prune 进行 AI 缓存清理、排查磁盘空间占用、审计目录和跨工具会话产物；经授权脱敏 Review 聊天记录、评估重要性，精选计划并另行确认回收。
 ---
 
-# AI 缓存清理
+# Prune · AI 空间修剪
 
-从仓库根目录运行 Python 3.10+，或以 `python3 app.py --mcp` 启动 MCP Stdio。两种通道遵循同一流程。用户只要求查看占用时，完成第 1 步即停止。
+在仓库根目录用 Python 3.10+ 运行 Prune，或以 `python3 app.py --mcp` 启动 MCP Stdio。两种通道遵循同一流程。用户只要求查看占用时，完成第 1 步即停止。
 
 ## 1. 扫描与检视
 

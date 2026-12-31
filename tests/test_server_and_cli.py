@@ -81,6 +81,8 @@ class TestServer(SampleHome):
             self.request("/api/status", token=False, headers=headers, status=401)
             self.request("/api/scan", {}, token=False, headers=headers, status=403)
         headers, page = self.request("/", token=False)
+        self.assertEqual(headers["Server"].split()[0], "Prune")
+        self.assertIn("<title>Prune — AI 空间修剪</title>", page)
         self.assertIn(f'name="token" content="{self.app.token}"', page)
         directives = {s.strip() for s in headers["Content-Security-Policy"].split(";")}
         for rule in ("default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
@@ -88,6 +90,8 @@ class TestServer(SampleHome):
                      "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'"):
             self.assertIn(rule, directives)
         self.request("/assets/app.js", token=False)
+        self.request("/assets/mark.svg", token=False)
+        self.request("/assets/demo.gif", token=False, status=404)
         for path in ("../app.py", "%2e%2e/app.py", "app.js%00"):
             self.request("/assets/" + path, token=False, status=404)
 
@@ -142,9 +146,13 @@ class TestServer(SampleHome):
         self.processes.return_value = {"codex.exe"}
         tools = self.api("processes", {})["tools"]
         self.assertEqual(next(t["running"] for t in tools if t["key"] == "codex"), ["codex.exe"])
-        self.assertEqual(self.api("export?format=json"), dict(result, tools=tools))
+        headers, data = self.request("/api/export?format=json")
+        self.assertEqual(headers.get_filename(), "prune-report.json")
+        self.assertEqual(json.loads(data), dict(result, tools=tools))
         headers, md = self.request("/api/export?format=md")
         self.assertEqual(headers.get_content_type(), "text/markdown")
+        self.assertEqual(headers.get_filename(), "prune-report.md")
+        self.assertEqual(md.splitlines()[0], "# Prune · AI 空间扫描报告")
         self.assertIn("4.0 KB（4096 字节）", md)
         rows = [line for line in md.splitlines() if line.startswith("|")]
         self.assertEqual(len(rows), len(result["items"]) + 2)

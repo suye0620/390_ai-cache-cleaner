@@ -10,7 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
-from . import agent, artifacts, engine, fsutil, paths, sessions
+from . import APP_NAME, REPORT_TITLE, agent, artifacts, engine, fsutil, paths, sessions
 from .cleaner import Cleaner
 from .rules import RULE_MAP
 from .scanner import Scanner
@@ -133,7 +133,7 @@ def _markdown(result):
     tools = {t["key"]: t["name"] for t in result["tools"]}
     items = result["items"]
     total = sum(i["total"] for i in items)
-    lines = ["# AI 缓存清理扫描报告", "",
+    lines = [f"# {REPORT_TITLE}", "",
              f"平台：{result['disk']['platform']} · {len(items)} 项 · 合计 {fsutil.format_size(total)}（{total} 字节）",
              "", "| 工具 | 项目 | 优先级 | 文件数 | 占用 | 占用（字节） | 路径 |",
              "| --- | --- | --- | ---: | ---: | ---: | --- |"]
@@ -180,7 +180,7 @@ class App:
 
 def make_handler(app, port_ref):
     class Handler(BaseHTTPRequestHandler):
-        server_version = "AICleaner"
+        server_version = APP_NAME
 
         def log_message(self, *args):
             pass
@@ -249,9 +249,12 @@ def make_handler(app, port_ref):
                 return self._send(200, html, "text/html; charset=utf-8")
             if route.startswith("/assets/"):
                 name = unquote(route[len("/assets/"):])
-                full = os.path.normpath(os.path.join(web_dir(), name))
-                if ("\0" in name or not paths.is_within(full, web_dir())
-                        or not paths.is_within(os.path.realpath(full), os.path.realpath(web_dir()))
+                root = web_dir()
+                if name == "mark.svg":
+                    root = os.path.join(os.path.dirname(root), "assets")
+                full = os.path.normpath(os.path.join(root, name))
+                if ("\0" in name or not paths.is_within(full, root)
+                        or not paths.is_within(os.path.realpath(full), os.path.realpath(root))
                         or not os.path.isfile(full)):
                     return self._send(404, {"error": "not found"})
                 ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
@@ -274,8 +277,8 @@ def make_handler(app, port_ref):
                 if result is None:
                     return self._send(409, {"error": "请先完成扫描"})
                 if fmt == ["md"]:
-                    return self._send(200, _markdown(result), "text/markdown; charset=utf-8", "aiclean.md")
-                return self._send(200, result, filename="aiclean.json")
+                    return self._send(200, _markdown(result), "text/markdown; charset=utf-8", "prune-report.md")
+                return self._send(200, result, filename="prune-report.json")
             return self._send(404, {"error": "not found"})
 
         def do_POST(self):

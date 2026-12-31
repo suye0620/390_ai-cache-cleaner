@@ -26,8 +26,8 @@
 .copy-field { position: fixed; top: 0; left: -10000px; }
 .titlebar, .titlebar h1, .actions, .disk { display: flex; align-items: center; gap: 12px; }
 .titlebar { flex: none; min-height: 66px; }
-.titlebar h1 { margin: 0; font-size: 18px; font-weight: 650; }
-.logo-mark { font: 21px/1 var(--mono); color: var(--primary); }
+.titlebar h1 { margin: 0; gap: 9px; font-size: 21px; font-weight: 650; white-space: nowrap; }
+.titlebar small { font-size: 12px; font-weight: 500; color: var(--text-2); letter-spacing: .05em; }
 #system, .disk { font-size: 12px; color: var(--text-2); }
 .disk { margin-left: auto; margin-right: 12px; }
 #diskScale { color: var(--primary); letter-spacing: 1px; }
@@ -452,7 +452,7 @@
   background: transparent;
 }
 .modal-overlay[open] { display: grid; place-items: center; }
-.modal-overlay::backdrop { background: oklch(10% .008 255 / .68); }
+.modal-overlay::backdrop { background: oklch(10% .008 255 / .58); }
 .modal {
   width: min(510px, 100vw - 28px);
   max-height: calc(100% - 32px);
@@ -597,7 +597,6 @@
   .ruler { background: none; }
   .legend { max-height: 92px; }
   .titlebar h1 { font-size: 16px; gap: 8px; }
-  .logo-mark { font-size: 17px; }
 }
 @media (max-width: 470px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

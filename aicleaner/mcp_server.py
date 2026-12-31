@@ -172,7 +172,7 @@ def _dispatch(msg):
                 raise ValueError("初始化参数无效")
             result = {"protocolVersion": version if version in _VERSIONS else _VERSIONS[0],
                       "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "ai-cache-cleaner", "version": __version__}}
+                      "serverInfo": {"name": "prune", "version": __version__}}
         elif method == "ping":
             result = {}
         elif method == "tools/list":

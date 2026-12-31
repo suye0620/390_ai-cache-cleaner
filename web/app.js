@@ -1,4 +1,4 @@
-/* AI 缓存清理 · 前端 */
+/* Prune · AI 空间修剪 */
 (() => {
   'use strict';
 
@@ -214,8 +214,8 @@
     const width = Math.max(0, ...labels.map(columns));
     const lines = rows.map(({ meter, size }, i) =>
       `${labels[i]}${' '.repeat(width - columns(labels[i]))}  ${meter}  ${size.padStart(19)}`);
-    lines.unshift(`${root.prefix} ${root.name}  |  ${root.size}`);
-    copyText(lines.join('\n'), 'ASCII 报告');
+    lines.unshift(`${root.prefix} Prune · ${root.name}  |  ${root.size}`);
+    copyText(lines.join('\n'), 'Prune ASCII 报告');
   }
 
   function mapCheck(it, ascii) {
@@ -1100,7 +1100,6 @@
     </div>` : '';
     return `<div class="session-detail">
       <bdi class="tabular">${esc(row.key)}</bdi> · 聊天记录 ${fmt(row.transcript_bytes)}
-      ${row.last_active ? ' · 最后活动：' + ago(row.last_active) : ''}
       ${row.last_active ? ' · 最近活动 ' + ago(row.last_active) : ''}
       ${row.grant_hint ? `<div class="c-warn">${esc(row.permission_reason)} ${esc(row.grant_hint)}</div>` : ''}
       ${row.note ? `<div>${esc(row.note)}</div>` : ''}
@@ -1365,7 +1364,7 @@
     // 服务端只提供任务名称。已有结果能唯一定位工具时才补全工具名。
     const known = S.items.filter(it => it.name === current);
     const task = known.length === 1 ? toolName(known[0].tool) + ' / ' + current : current;
-    $('#ovTitle').textContent = cleaning ? '正在清理…' : '正在扫描 AI 工具的数据…';
+    $('#ovTitle').textContent = cleaning ? '正在清理…' : 'Prune 正在扫描本机 AI 工具…';
     $('#ovBar').textContent = `[${bar(ratio, 20, '▓')}] ${Math.round(ratio * 100)}%`;
     $('#ovSub').textContent = `> ${cleaning ? 'CLEAN' : 'SCAN'} :: ${task || '准备中'} (${done}/${total})`;
   }
@@ -1447,7 +1446,7 @@
       const blob = await api(`/api/export?format=${format}`, null, true);
       const link = el('a');
       link.href = URL.createObjectURL(blob);
-      link.download = `aiclean.${format}`;
+      link.download = `prune-report.${format}`;
       document.body.append(link);
       link.click();
       link.remove();
