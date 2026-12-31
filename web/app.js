@@ -3,6 +3,8 @@
   'use strict';
 
   const TOKEN = document.querySelector('meta[name=token]').content;
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const TAGS = ['', 'SAFE', 'ADV', 'WARN', 'KEEP', 'UNK'];
   const PATH_LIMIT = 6;
   const AGE_STEPS = [0, 1, 3, 7, 14, 30, 60, 90, 180, 365];
   const AGE_LABEL = ['全部', '1 天前', '3 天前', '7 天前', '14 天前', '30 天前', '60 天前', '90 天前', '半年前', '一年前'];
@@ -73,14 +75,11 @@
   }
 
   const ICON = {
-    check: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     chev: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
     down: '<svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
     back: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>',
     warn: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
     info: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
-    trash: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
-    ok: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
     moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
   };
@@ -93,11 +92,12 @@
     query: '', onlyClean: false, facet: null, filteredClosed: new Set(),
     freed: 0, recycled: 0, retry: null,
     colorBy: store.get('colorBy', 'priority'), sizeBy: store.get('sizeBy', 'total'),
+    view: store.get('view', 'block'), folded: new Set(),
     mode: 'recycle', zoom: null, focus: null, closed: new Set(['4', '5']), busy: false,
   };
 
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const prioColor = (p) => css('--p' + p);
+  const prioColor = (p) => `var(--p${p})`;
   const prioLabel = (p) => S.data?.priorities?.[p]?.label || '';
   const trashName = () => S.data?.disk?.trash_name || (S.data?.disk?.platform === 'macos' ? '废纸篓' : '回收站');
   const toolName = (k) => S.tools[k]?.name || k;
@@ -147,13 +147,137 @@
     if (S.colorBy === 'category') return CAT_COLORS[it.category] || '#999';
     return prioColor(it.priority);
   }
-  function textOn(hex) {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex);
-    if (!m) return '#fff';
-    const n = parseInt(m[1], 16), r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
-    const lin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-    const L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-    return L > 0.18 ? 'rgba(0,0,0,.92)' : '#fff';
+
+  const bar = (ratio, width = 16, fill = '█') => {
+    const n = Math.round(Math.max(0, Math.min(1, ratio)) * width);
+    return fill.repeat(n) + '░'.repeat(width - n);
+  };
+
+  // 两种地图共用分组、筛选和度量。树图保留零可清理量的行，块图只分配非零面积。
+  function mapGroups() {
+    const groups = new Map();
+    for (const it of S.items.filter(matches)) {
+      if (!groups.has(it.tool)) groups.set(it.tool, { key: it.tool, value: 0, items: [] });
+      const group = groups.get(it.tool);
+      const value = valueOf(it);
+      group.value += value;
+      group.items.push({ value, item: it });
+    }
+    const sorted = [...groups.values()].sort((a, b) => b.value - a.value);
+    for (const g of sorted) g.items.sort((a, b) => b.value - a.value);
+    return sorted;
+  }
+
+  function zoom(key) {
+    S.zoom = key;
+    updateFilters();
+    $('#crAll').focus();
+  }
+
+  // 报告和树图使用同一份行数据，复制时重新读取勾选与时间档；不包含本机路径。
+  function treeRows(groups) {
+    const total = groups.reduce((s, g) => s + g.value, 0);
+    const scale = S.sizeBy === 'total' ? '总占用' : '可清理';
+    const rows = [{ prefix: '┌─', name: `${scale} ${fmt(total)} · ${groups.length} 组`, size: '可清理 / 总占用' }];
+    groups.forEach((g, index) => {
+      const last = index === groups.length - 1;
+      const run = S.tools[g.key]?.running?.length ? ' [RUN]' : '';
+      const closed = S.folded.has(g.key);
+      const prefix = last ? '└─' : '├─';
+      const ratio = total ? g.value / total : 0;
+      rows.push({ prefix, group: g.key, closed, name: toolName(g.key) + run, count: g.items.length,
+        meter: bar(ratio, 12), size: `${(ratio * 100).toFixed(1)}%   ${fmt(g.value)}` });
+      if (closed) return;
+      g.items.forEach(({ item, value }, i) => {
+        rows.push({ prefix: (last ? '   ' : '│  ') + (i === g.items.length - 1 ? '└─' : '├─'),
+          item, tag: `[${TAGS[item.priority]}]`, name: item.name, run,
+          meter: bar(g.value ? value / g.value : 0, 12), size: `${fmt(cleanable(item))} / ${fmt(item.total)}` });
+      });
+    });
+    return rows;
+  }
+
+  function copyTree() {
+    const [root, ...rows] = treeRows(mapGroups());
+    // 等宽终端中，汉字和全角标点占两列。长名称原样保留，不按界面宽度截断。
+    const columns = text => Array.from(text).reduce((n, c) =>
+      n + (/[\u2e80-\u9fff\uf900-\ufaff\uff01-\uff60]/u.test(c) ? 2 : 1), 0);
+    const labels = rows.map(({ prefix, group, closed, item, name, count, tag, run }) => {
+      if (group) return `${prefix} [${closed ? '+' : '-'}] ${name} (${count})`;
+      const age = ageOf(item);
+      return `${prefix} [${S.selected.has(item.id) ? 'x' : ' '}] ${tag} ${name}${run}${age ? ' · ' + ageLabel(age) : ''}`;
+    });
+    const width = Math.max(0, ...labels.map(columns));
+    const lines = rows.map(({ meter, size }, i) =>
+      `${labels[i]}${' '.repeat(width - columns(labels[i]))}  ${meter}  ${size.padStart(19)}`);
+    lines.unshift(`${root.prefix} ${root.name}  |  ${root.size}`);
+    copyText(lines.join('\n'), 'ASCII 报告');
+  }
+
+  function mapCheck(it, ascii) {
+    const b = el('button', ascii ? 'tree-check' : 'tm-check');
+    b.setAttribute('aria-label', '选择清理：' + it.name);
+    b.disabled = !cleanable(it);
+    syncCheck(b, S.selected.has(it.id));
+    b.addEventListener('click', () => toggle(it.id));
+    return b;
+  }
+
+  function syncCheck(b, selected) {
+    b.title = b.disabled ? '没有可清理的内容' : selected ? '移出清理' : '加入清理';
+    b.setAttribute('aria-pressed', selected);
+    b.textContent = selected ? (b.classList.contains('tree-check') ? '[x]' : '[✓]') : '[ ]';
+  }
+
+  function renderTree(box, groups) {
+    for (const r of treeRows(groups)) {
+      const row = el('div', 'tree-line');
+      const branch = el('span', 'branch', r.prefix);
+      branch.setAttribute('aria-hidden', 'true');
+      row.append(branch);
+      const size = el('span', 'tree-size', r.size);
+      const meter = el('span', 'meter', r.meter);
+      meter.setAttribute('aria-hidden', 'true');
+      if (r.group) {
+        row.classList.add('tree-group');
+        const head = el('button', 'tree-head', `<span>[${r.closed ? '+' : '−'}]</span><strong>${esc(r.name)} <small>×${r.count}</small></strong>`);
+        head.append(meter, size);
+        head.setAttribute('aria-expanded', !r.closed);
+        head.dataset.tool = r.group;
+        head.addEventListener('click', () => {
+          if (r.closed) S.folded.delete(r.group); else S.folded.add(r.group);
+          renderTreemap();
+          $(`.tree-head[data-tool="${CSS.escape(r.group)}"]`).focus({ preventScroll: true });
+        });
+        row.append(head);
+        if (!S.zoom) {
+          const expand = el('button', 'tree-zoom', '↗');
+          expand.title = '放大 ' + toolName(r.group);
+          expand.setAttribute('aria-label', expand.title);
+          expand.addEventListener('click', () => zoom(r.group));
+          row.append(expand);
+        }
+      } else if (r.item) {
+        const it = r.item;
+        row.classList.add('map-entry', 'tree-item');
+        row.dataset.id = it.id;
+        row.classList.toggle('sel', S.selected.has(it.id));
+        row.classList.toggle('focus', S.focus === it.id);
+        row.style.setProperty('--tone', colorOf(it));
+        row.style.setProperty('--priority', prioColor(it.priority));
+        const open = el('button', 'tree-open', `<span class="tree-tag">${r.tag}</span><span class="tree-name">${esc(it.name)}<span class="running">${r.run}</span></span>`);
+        open.title = `${toolName(it.tool)} · ${it.name} · ${prioLabel(it.priority)} · ${r.size}`;
+        open.setAttribute('aria-label', `${open.title}，查看详情`);
+        open.append(meter, size);
+        open.addEventListener('click', () => openDetail(it.id));
+        row.append(mapCheck(it, true), open);
+        linkHover(row, '.row');
+      } else {
+        row.classList.add('tree-root');
+        row.append(el('span', '', r.name), size);
+      }
+      box.append(row);
+    }
   }
 
   // ------------------------------------------------------------ 方块图布局（squarified）
@@ -196,43 +320,49 @@
     hideTip();
     $('.row.linked')?.classList.remove('linked');
     const box = $('#treemap');
-    box.innerHTML = '';
+    const ascii = S.view === 'ascii';
+    const offset = ascii ? box.scrollTop : 0;
+    stopField();
+    box.classList.toggle('ascii', ascii);
+    $('#copyTree').hidden = !ascii;
+    $('#coords').hidden = ascii;
+    $('#hint').textContent = ascii ? '组条占全图 · 行条占组内 · 点击组名折叠'
+      : S.zoom ? '点击方块查看详情 · 右上角勾选清理' : '点击组名放大 · 点击方块查看详情';
+    box.replaceChildren();
     if (!S.data) return;
-    const W = box.clientWidth, H = box.clientHeight;
-    const groups = {};
-    for (const it of S.items) {
-      if (!matches(it)) continue;
-      const v = valueOf(it);
-      if (v <= 0) continue;
-      (groups[it.tool] ||= { key: it.tool, value: 0, items: [] });
-      groups[it.tool].value += v;
-      groups[it.tool].items.push({ value: v, item: it });
+    const gl = mapGroups();
+    $('#copyTree').disabled = !gl.length || S.busy || Boolean(S.retry);
+    if (ascii && gl.length) {
+      renderTree(box, gl);
+      box.scrollTop = offset;
+      return;
     }
-    const gl = Object.values(groups);
-    if (!gl.length) {
+    if (!gl.some((g) => g.value)) {
       const message = hasFilters() && !S.items.some(matches) ? '无匹配项'
         : S.sizeBy === 'clean' ? '当前没有可清理的内容' : '没有发现 AI 工具的数据';
       box.append(emptyView('map-empty', message));
       return;
     }
-    const GAP = 2;
+    const W = box.clientWidth, H = box.clientHeight;
+    const total = gl.reduce((a, g) => a + g.value, 0);
+    const GAP = W < 450 ? 2 : 3;
     for (const g of squarify(gl, 0, 0, W, H)) {
       const grp = g.node;
       const gx = g.x + GAP, gy = g.y + GAP, gw = g.w - GAP * 2, gh = g.h - GAP * 2;
       if (gw < 2 || gh < 2) continue;
       const showHead = !S.zoom && gw > 70 && gh > 46;
-      const head = showHead ? 24 : 0;
-      const pad = S.zoom ? 0 : 3;
+      const head = showHead ? 27 : 0;
+      const pad = S.zoom ? 0 : GAP;
       if (!S.zoom) {
         const ge = el('div', 'tm-group');
         Object.assign(ge.style, { left: gx + 'px', top: gy + 'px', width: gw + 'px', height: gh + 'px' });
         if (showHead) {
           const t = S.tools[grp.key] || {};
-          const run = t.running?.length && gw >= 155 ? '<span class="run">运行中</span>' : '';
+          const run = t.running?.length && gw >= 155 ? '<span class="running">[RUN]</span>' : '';
           const size = gw >= (run ? 195 : 140) ? `<span class="gsize">${fmt(grp.value)}</span>` : '';
           const hd = el('button', 'tm-ghead', `<span class="dot" style="background:${t.color}"></span><span class="gname">${esc(t.name || grp.key)}</span>${size}${run}`);
           hd.title = `查看 ${t.name || grp.key} 的详细分布 · ${fmt(grp.value)}${t.running?.length ? ' · 运行中' : ''}`;
-          hd.addEventListener('click', () => { S.zoom = grp.key; updateFilters(); $('#crAll').focus(); });
+          hd.addEventListener('click', () => zoom(grp.key));
           ge.append(hd);
         }
         box.append(ge);
@@ -242,27 +372,37 @@
         const x = r.x + 1, y = r.y + 1, w = r.w - 2, h = r.h - 2;
         if (w < 1 || h < 1) return;
         const bg = colorOf(it, idx);
-        const e = el('div', 'tm-item' + (it.selectable ? '' : ' keep') + (S.selected.has(it.id) ? ' sel' : '') + (S.focus === it.id ? ' focus' : '') + (w > 220 && h > 90 ? ' big' : ''));
-        Object.assign(e.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px', backgroundColor: bg, color: textOn(bg) });
+        const e = el('div', 'tm-item map-entry');
+        e.classList.toggle('sel', S.selected.has(it.id));
+        e.classList.toggle('focus', S.focus === it.id);
+        e.classList.toggle('big', w > 180 && h > 95);
+        Object.assign(e.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+        e.style.setProperty('--tone', bg);
+        e.dataset.priority = it.priority;
         e.dataset.id = it.id;
         const open = el('button', 'tm-open');
         open.setAttribute('aria-label', `${toolName(it.tool)} · ${it.name}，${fmt(r.node.value)}，查看详情`);
         e.append(open);
-        if (w > 54 && h > 28) {
-          const label = S.zoom || w > 150 ? it.name : it.name.replace(/（.*?）/, '');
-          const extra = w > 166 && S.sizeBy === 'total' && it.selectable && cleanable(it) < it.total;
-          const sz = fmt(r.node.value) + (extra ? ` · 可清 ${fmt(cleanable(it))}` : '');
-          open.innerHTML = `<span class="tm-name">${esc(label)}</span>${h > 44 && w > 65 ? `<span class="tm-size">${sz}</span>` : ''}`;
+        const check = cleanable(it) > 0 && w > 34 && h > 28;
+        // 窄而高的分区把勾选单独放在第一行，短分区优先给内容留宽度。
+        const stacked = check && w < 154 && h >= 62;
+        const nameWidth = w - (check && !stacked ? 36 : 12);
+        const room = h - (stacked ? 20 : 0);
+        e.classList.toggle('stacked', stacked);
+        e.classList.toggle('compact', w < 126);
+        if (nameWidth >= 33 && room > 24) {
+          const label = w > 205 ? it.name : it.name.replace(/（.*?）/, '');
+          open.append(el('span', 'tm-name', esc(label)));
+          if (room >= 41 && w >= 56) open.append(el('span', 'tm-size', fmt(r.node.value)));
+          if (room >= 64 && nameWidth >= 50) e.classList.add('wrap-name');
+          if (room > 90 && w > 125) {
+            const extra = S.sizeBy === 'total' && it.selectable && cleanable(it) < it.total && w > 170
+              ? `可清 ${fmt(cleanable(it))}` : `${(r.node.value / total * 100).toFixed(1)}%`;
+            open.append(el('span', 'tm-meta', `<span>${extra}</span>[${TAGS[it.priority]}]`));
+          }
         }
-        if (cleanable(it) > 0 && w > 30 && h > 28) {
-          const check = el('button', 'tm-check', ICON.check);
-          check.setAttribute('aria-label', '选择清理：' + it.name);
-          check.setAttribute('aria-pressed', S.selected.has(it.id));
-          check.title = S.selected.has(it.id) ? '移出清理' : '加入清理';
-          check.addEventListener('click', () => toggle(it.id));
-          e.append(check);
-        }
-        open.addEventListener('click', () => openDetail(it.id, '.tm-item'));
+        if (check) e.append(mapCheck(it, false));
+        open.addEventListener('click', () => openDetail(it.id));
         e.addEventListener('mousemove', (ev) => showTip(ev, it));
         e.addEventListener('mouseleave', hideTip);
         linkHover(e, '.row');
@@ -274,7 +414,7 @@
   function showTip(ev, it) {
     const tip = $('#tip');
     const c = cleanable(it);
-    tip.innerHTML = `<div class="tip-title">${esc(it.name)}</div>
+    if (tip.hidden) tip.innerHTML = `<div class="tip-title">${esc(it.name)}</div>
       <div class="muted">${esc(toolName(it.tool))} · ${esc(catName(it.category))}</div>
       <div class="tip-row"><span>总占用</span><b>${fmt(it.total)}</b></div>
       ${it.selectable ? `<div class="tip-row"><span>可清理${ageOf(it) ? '（' + ageLabel(ageOf(it)) + '）' : ''}</span><b>${fmt(c)}</b></div>` : ''}
@@ -284,8 +424,8 @@
     let x = ev.clientX + 14, y = ev.clientY + 14;
     if (x + tw > innerWidth - 8) x = ev.clientX - tw - 14;
     if (y + th > innerHeight - 8) y = ev.clientY - th - 14;
-    tip.style.left = x + 'px';
-    tip.style.top = y + 'px';
+    tip.style.left = Math.max(8, x) + 'px';
+    tip.style.top = Math.max(8, y) + 'px';
   }
   const hideTip = () => { $('#tip').hidden = true; };
 
@@ -328,33 +468,67 @@
     } else cr.innerHTML = '<span>空间分布</span>';
   }
 
+  let scrambleFrame;
   function renderStats() {
-    const it = S.items;
-    const sum = (f) => it.reduce((a, i) => a + f(i), 0);
-    const total = sum((i) => i.total);
-    const p = (n) => sum((i) => (i.priority === n ? cleanable(i) : 0));
-    const selSize = sum((i) => (S.selected.has(i.id) ? cleanable(i) : 0));
-    const cards = [
-      ['AI 相关总占用', fmt(total), `${it.length} 项 · 用时 ${S.data.elapsed} 秒`, 'var(--primary)'],
-      ['可安全清理', fmt(p(1)), '纯缓存，会自动重新生成', prioColor(1)],
-      ['建议清理', fmt(p(2)), '旧日志、旧版本、临时文件', prioColor(2)],
-      ['谨慎清理', fmt(p(3)), '会话与模型，请逐项确认', prioColor(3)],
-      ['已选择', fmt(selSize), S.freed || S.recycled ? `本次已释放 ${fmt(S.freed)}` : S.selected.size ? `${S.selected.size} 项待清理` : '尚未选择', 'var(--text-4)'],
-    ];
-    $('#stats').innerHTML = cards.map(([l, n, s, c]) => `<div class="stat"><div class="stat-label"><span class="dot" style="background:${c}"></span>${l}</div><div class="stat-num">${n}</div><div class="stat-sub">${s}</div></div>`).join('');
-    if (S.recycled) {
-      const pending = el('div', 'stat-sub');
-      pending.textContent = `待清空${trashName()} · ${fmt(S.recycled)}`;
-      $('#stats').lastElementChild.append(pending);
+    // 统计只汇总当前范围，待清理量始终包括筛选外的勾选项。
+    const visible = S.items.filter(matches);
+    const sum = (items, measure) => items.reduce((a, i) => a + measure(i), 0);
+    const staged = selectedItems();
+    const scope = hasFilters() || S.zoom ? '匹配占用' : '总占用';
+    const stats = [['01/TOTAL', sum(visible, i => i.total), `${scope} · ${visible.length} 项`, 'var(--text)']];
+    ['02/SAFE', '03/ADVISED', '04/CAUTIOUS'].forEach((label, index) => {
+      const p = index + 1;
+      const items = visible.filter(i => i.priority === p && cleanable(i));
+      stats.push([label, sum(items, cleanable), `${prioLabel(p)} · ${items.length} 项`, prioColor(p)]);
+    });
+    stats.push(['05/STAGED', sum(staged, cleanable), `已选 ${staged.length} 项 · 待清理`, 'var(--primary)']);
+    const strip = $('#stats');
+    const animate = [];
+    cancelAnimationFrame(scrambleFrame);
+    stats.forEach(([label, bytes, caption, ink], i) => {
+      let cell = strip.children[i];
+      if (!cell) {
+        cell = el('div', 'stat', `<div class="stat-label">${label}</div>
+          <div class="stat-num" role="img"><b></b> <span></span></div><div class="stat-sub"></div>`);
+        cell.style.setProperty('--ink', ink);
+        strip.append(cell);
+      }
+      const num = cell.querySelector('.stat-num');
+      const digit = num.querySelector('b');
+      const value = fmt(bytes);
+      const [n, unit] = value.split(' ');
+      if (cell.dataset.bytes !== String(bytes) || digit.textContent !== n) {
+        cell.dataset.bytes = bytes;
+        num.setAttribute('aria-label', value);
+        num.querySelector('span').textContent = unit;
+        animate.push([digit, n]);
+      }
+      cell.querySelector('.stat-sub').textContent = caption;
+    });
+    strip.firstChild.title = `扫描用时 ${S.data.elapsed} 秒`;
+    const session = [];
+    if (S.freed) session.push(`已释放 ${fmt(S.freed)}`);
+    if (S.recycled) session.push(`待清空${trashName()} ${fmt(S.recycled)}`);
+    if (session.length) strip.lastChild.lastChild.textContent = session.join(' · ');
+
+    const start = performance.now();
+    function scramble(now) {
+      const t = motion.matches || document.hidden ? 1 : (now - start) / 180;
+      for (const [digit, n] of animate) {
+        digit.textContent = n.replace(/\d/g, (c, i) =>
+          t >= (i + 1) / n.length ? c : '0123456789·#'[Math.floor(Math.random() * 12)]);
+      }
+      if (t < 1 && animate.length) scrambleFrame = requestAnimationFrame(scramble);
     }
+    scramble(start);
+
     const d = S.data.disk;
+    $('#system').textContent = d?.platform ? `[SYS:${d.platform.toUpperCase()}]` : '';
     $('#disk').hidden = !d?.total;
-    if (d && d.total) {
-      $('#diskLabel').textContent = `${d.drive} ${d.platform === 'windows' ? '盘' : '磁盘'}`;
+    if (d?.total) {
       $('#diskFree').textContent = `剩余 ${fmt(d.free)} / ${fmt(d.total)}`;
-      $('#diskUsed').style.width = (d.used / d.total) * 100 + '%';
-      $('#diskAi').style.width = Math.min(total / d.total, 1) * 100 + '%';
-      $('#disk').title = `已用 ${fmt(d.used)}，其中 AI 相关约 ${fmt(total)}（蓝色）`;
+      $('#diskScale').textContent = `[${bar(d.used / d.total)}]`;
+      $('#disk').title = `${d.drive} · 已用 ${fmt(d.used)}，其中 AI 相关约 ${fmt(sum(S.items, i => i.total))}`;
     }
   }
 
@@ -401,8 +575,8 @@
             <span class="row-size">${size}</span><span class="go">${ICON.chev}</span>
           </button>`;
         row.querySelector('input').addEventListener('change', () => toggle(it.id));
-        row.querySelector('button').addEventListener('click', () => openDetail(it.id, '.row'));
-        linkHover(row, '.tm-item');
+        row.querySelector('button').addEventListener('click', () => openDetail(it.id, true));
+        linkHover(row, '.map-entry');
         grp.append(row);
       }
       list.append(grp);
@@ -416,7 +590,7 @@
       const plan = await api('/api/preview', body);
       if (!container.isConnected) return;
       const samples = plan.items.flatMap((it) => it.samples).sort((a, b) => b.size - a.size).slice(0, limit);
-      container.innerHTML = `<strong>共 ${plan.count.toLocaleString()} 个文件/目录，预计释放 ${fmt(plan.size)}，安全拦截 ${plan.blocked}</strong>`;
+      container.innerHTML = `<strong><span>共 ${plan.count.toLocaleString()} 个文件/目录</span> <span>预计释放 ${fmt(plan.size)}</span> <span>安全拦截 ${plan.blocked}</span></strong>`;
       if (samples.length) {
         const list = el('ol', 'samples');
         for (const x of samples) list.append(el('li', '', `<code>${esc(x.path)}</code><span>${fmt(x.size)}</span>`));
@@ -459,26 +633,26 @@
     host.append(note);
   }
 
-  async function copyPath(path) {
+  async function copyText(text, label = '路径') {
     try {
-      await navigator.clipboard.writeText(path);
+      await navigator.clipboard.writeText(text);
     } catch {
       const field = el('textarea', 'copy-field');
       const prev = document.activeElement;
-      field.value = path;
+      field.value = text;
       field.readOnly = true;
       document.body.append(field);
       try {
         field.select();
         if (!document.execCommand('copy')) throw new Error();
       } catch {
-        return toast('复制失败，请手动选择路径复制', 'error');
+        return toast('复制失败，请手动选择内容复制', 'error');
       } finally {
         field.remove();
         prev?.focus({ preventScroll: true });
       }
     }
-    toast('路径已复制', 'success');
+    toast(label + '已复制', 'success');
   }
 
   function ageChart(it) {
@@ -492,13 +666,13 @@
       const percent = it.total ? (100 * b / it.total).toFixed(1) : 0;
       const title = `清理 ≥ ${step} 天前：${fmt(b)}（占本项 ${percent}%）`;
       return `<button data-age="${step}" class="${i === index ? 'on' : ''}" aria-pressed="${i === index}" title="${title}" aria-label="${title}">
-        <span style="height:${Math.max(4, b / max * 100)}%"></span><small>${AGE_SHORT[i]}</small>
+        <span aria-hidden="true">${b ? '█\n'.repeat(Math.max(1, Math.round(8 * b / max))).trim() : '·'}</span><small>${AGE_SHORT[i]}</small>
       </button>`;
     });
     return `<div class="age-box">
       <div class="age-head"><b>时间筛选</b>${age !== it.default_age ? '<button id="resetAge" class="link">恢复默认</button>' : ''}</div>
       <label>只清理 <select class="input" id="ageSel">${options.map((s) => `<option value="${s}" ${s === age ? 'selected' : ''}>${ageLabel(s)}</option>`).join('')}</select> ${it.age_by === 'entry' ? '没有再使用过的内容' : '没有再修改过的文件'}</label>
-      <div class="age-caption">清理该时间点及更早内容可释放的空间${age !== AGE_STEPS[index] ? `（按 ${ageLabel(AGE_STEPS[index])} 档估算）` : ''}</div>
+      <div class="age-caption">当前档及更早 · 可清理 ${fmt(cleanable(it))}${age !== AGE_STEPS[index] ? `（按 ${ageLabel(AGE_STEPS[index])} 档估算）` : ''}</div>
       <div class="age-bars">${bars.join('')}</div>
     </div>`;
   }
@@ -522,7 +696,7 @@
         <div class="d-name">${esc(it.name)}</div>
         <div class="badges"><span><i class="dot" style="background:var(--p${it.priority})"></i>${prioLabel(it.priority)}</span><span><i class="dot" style="background:${CAT_COLORS[it.category]}"></i>${esc(catName(it.category))}</span><span class="muted">${it.files.toLocaleString()} 个文件 · 最近 ${ago(it.newest)}</span></div>
         <div class="d-nums"><div class="d-num"><div class="l">总占用</div><div class="v">${fmt(it.total)}</div></div>
-          <div class="d-num"><div class="l">${it.selectable ? '可清理' : '清理状态'}</div><div class="v" style="color:${it.selectable ? 'var(--text)' : 'var(--text-3)'}">${it.selectable ? fmt(c) : '仅查看'}</div></div></div>
+          <div class="d-num"><div class="l">${it.selectable ? '可清理' : '清理状态'}</div><div class="v">${it.selectable ? fmt(c) : '仅查看'}</div></div></div>
         <div id="detailProcesses"></div>
         <div class="d-sec"><h4>这是什么</h4><p>${esc(it.desc)}</p></div>
         <div class="d-sec"><h4>清理后</h4><p>${esc(it.impact)}</p></div>
@@ -545,7 +719,9 @@
     $('#dPreview')?.addEventListener('click', async (e) => {
       const button = e.currentTarget;
       button.disabled = true;
-      await preview($('#detailPreview'), requestItem(it));
+      const target = $('#detailPreview');
+      await preview(target, requestItem(it));
+      if (target.isConnected) target.scrollIntoView({ block: 'nearest' });
       button.disabled = false;
     });
 
@@ -570,7 +746,7 @@
       e.currentTarget.textContent = extra.hidden ? expandLabel : '收起';
     });
     v.querySelectorAll('[data-copy]').forEach((b) => {
-      b.addEventListener('click', () => copyPath(it.paths[Number(b.dataset.copy)]));
+      b.addEventListener('click', () => copyText(it.paths[Number(b.dataset.copy)]));
     });
     v.querySelectorAll('[data-reveal]').forEach((b) => {
       b.addEventListener('click', async () => {
@@ -589,6 +765,7 @@
     $('#selCount').textContent = sel.length ? `已选 ${sel.length} 项${hidden ? `（含筛选外 ${hidden} 项）` : ''}` : '未选择';
     if (S.data) $('#segMode [data-v="recycle"]').textContent = '移到' + trashName();
     $('#btnScan').disabled = S.busy;
+    $('#copyTree').disabled = S.busy || Boolean(S.retry) || !$('.tree-group');
     $('#btnExport').disabled = !S.data || S.busy;
     $('#selSize').textContent = fmt(size);
     const b = $('#btnClean');
@@ -616,13 +793,10 @@
     const key = `[data-id="${CSS.escape(id)}"]`;
     const cb = $(`.row${key} input`);
     if (cb) cb.checked = selected;
-    const tile = $(`.tm-item${key}`);
+    const tile = $(`.map-entry${key}`);
     tile?.classList.toggle('sel', selected);
-    const check = tile?.querySelector('.tm-check');
-    if (check) {
-      check.title = selected ? '移出清理' : '加入清理';
-      check.setAttribute('aria-pressed', selected);
-    }
+    const check = tile?.querySelector('.tm-check, .tree-check');
+    if (check) syncCheck(check, selected);
     if (id === S.focus) {
       $('#dToggle').classList.toggle('btn-primary', !selected);
       $('#dToggle').textContent = selected ? '移出清理' : `加入清理 · ${fmt(cleanable(it))}`;
@@ -631,23 +805,24 @@
     renderFoot();
   }
 
-  function openDetail(id, origin) {
+  function openDetail(id, fromList = false) {
     hideTip();
     S.focus = id;
-    S.origin = origin;
-    document.querySelectorAll('.linked, .tm-item.focus').forEach((e) => e.classList.remove('linked', 'focus'));
-    $(`.tm-item[data-id="${CSS.escape(id)}"]`)?.classList.add('focus');
+    S.fromList = fromList;
+    document.querySelectorAll('.linked, .map-entry.focus').forEach((e) => e.classList.remove('linked', 'focus'));
+    $(`.map-entry[data-id="${CSS.escape(id)}"]`)?.classList.add('focus');
     renderDetail();
     $('#viewDetail').scrollTop = 0;
     $('#dBack').focus();
   }
 
   function closeDetail() {
-    const source = $(`${S.origin}[data-id="${CSS.escape(S.focus)}"] button`);
+    const origin = S.fromList ? '.row' : '.map-entry';
+    const source = $(`${origin}[data-id="${CSS.escape(S.focus)}"] :is(.row-open, .tree-open, .tm-open)`);
     S.focus = null;
     $('#viewDetail').replaceChildren();
     renderDetail();
-    $('.tm-item.focus')?.classList.remove('focus');
+    $('.map-entry.focus')?.classList.remove('focus');
     (source || $('#search')).focus();
   }
 
@@ -668,6 +843,8 @@
     $('#clearSearch').hidden = !search;
     $('#searchHint').hidden = Boolean(search);
     S.filteredClosed.clear();
+    S.folded.clear();
+    $('#treemap').scrollTop = 0;
     S.focus = null;
     renderAll();
     $('#list').scrollTop = 0;
@@ -684,7 +861,7 @@
   function exitZoom() {
     S.zoom = null;
     updateFilters();
-    $('#segColor .active').focus();
+    $('#segView .active').focus();
   }
 
   function bindSeg(id, key) {
@@ -722,6 +899,7 @@
         if (!S.data) return;
         if (key === 'colorBy') {
           S.facet = null;
+          renderStats();
           renderLegend();
           renderList();
           renderFoot();
@@ -733,7 +911,7 @@
 
   function toast(msg, type = '') {
     const t = el('div', 'toast' + (type ? ' toast-' + type : ''), esc(msg));
-    ($('.modal-overlay .toast-host') || $('#toasts')).append(t);
+    ($('.modal-overlay[open] .toast-host') || $('#toasts')).append(t);
     requestAnimationFrame(() => t.classList.add('show'));
     setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 2800);
   }
@@ -741,6 +919,8 @@
   function modal(html) {
     hideTip();
     setExportMenu(false);
+    // close 事件异步触发，极快的清理可能在它之前就需要显示结果。
+    document.querySelectorAll('.modal-overlay:not([open])').forEach(node => node.remove());
     const dialog = el('dialog', 'modal-overlay', `<div class="modal confirm">${html}</div><div class="toast-host" role="status"></div>`);
     dialog.querySelector('.c-title').id = 'dialogTitle';
     dialog.setAttribute('role', 'dialog');
@@ -768,8 +948,7 @@
     const action = del ? '永久删除' : `移到${esc(trashName())}`;
     const cautious = sel.filter((i) => i.priority === 3);
     const items = sel.map(requestItem);
-    const dialog = modal(`<div class="c-icon ${del ? 'danger' : ''}">${ICON.trash}</div>
-      <div class="c-title">${action} ${sel.length} 项？</div>
+    const dialog = modal(`<div class="c-title"><span class="c-icon ${del ? 'danger' : ''}">${del ? '[DEL]' : '[!]'}</span>${action} ${sel.length} 项？</div>
       <div class="modal-body">
         <div class="muted">按扫描结果估算 ${fmt(size)}</div>
         <div class="c-items">${sel.map((i) => `<div class="c-item"><span class="dot" style="background:${prioColor(i.priority)}"></span><span class="n">${esc(toolName(i.tool))} · ${esc(i.name)}${ageOf(i) ? `（${ageLabel(ageOf(i))}）` : ''}</span><span class="s">${fmt(cleanable(i))}</span></div>`).join('')}</div>
@@ -780,8 +959,9 @@
       </div>
       <div class="modal-footer"><button class="btn" data-x autofocus>取消</button><button class="btn ${del ? 'btn-danger-solid' : 'btn-primary'}" data-ok>${action}</button></div>`);
     showProcesses(dialog.querySelector('.processes'), sel);
-    preview(dialog.querySelector('.preview'), { items }, 3);
     const ok = dialog.querySelector('[data-ok]');
+    ok.disabled = true;
+    preview(dialog.querySelector('.preview'), { items }, 3).then(() => { ok.disabled = false; });
     ok.addEventListener('click', async () => {
       dialog.setAttribute('aria-busy', 'true');
       dialog.querySelector('[data-x]').disabled = true;
@@ -812,8 +992,7 @@
     renderAll();
     const failed = rep.items.filter((x) => x.failed);
     const blocked = rep.items.reduce((sum, x) => sum + x.blocked, 0);
-    modal(`<div class="c-icon ${failed.length || blocked ? '' : 'ok'}">${failed.length || blocked ? ICON.info : ICON.ok}</div>
-      <div class="c-title">${rep.mode === 'delete' ? '已释放' : `已移到${esc(trashName())}`} ${fmt(rep.freed)}</div>
+    modal(`<div class="c-title"><span class="c-icon ${failed.length || blocked ? '' : 'ok'}">${failed.length || blocked ? '[!]' : '[OK]'}</span>${rep.mode === 'delete' ? '已释放' : `已移到${esc(trashName())}`} ${fmt(rep.freed)}</div>
       <div class="modal-body">
         <div class="c-items">${rep.items.map((x) => `<div class="c-item"><span class="n">${esc(x.name)}${x.failed ? `<div class="e">${x.failed} 个文件被占用或无权限，已跳过</div>` : ''}</span><span class="s">${fmt(x.freed)}</span></div>`).join('')}</div>
         ${blocked ? `<div class="c-warn">安全拦截 ${blocked} 项，未清理。</div>` : ''}
@@ -841,15 +1020,34 @@
     if (first) for (const it of S.items) if (it.priority === 1 && cleanable(it) > 0) S.selected.add(it.id);
   }
 
+  let scanFrame;
+  function wave(now) {
+    cancelAnimationFrame(scanFrame);
+    if (motion.matches || document.hidden || !S.busy || S.retry) {
+      $('#wave').textContent = '░▒▓█▓▒░';
+      return;
+    }
+    const offset = Math.floor(now / 24) % 28;
+    $('#wave').textContent = '░'.repeat(offset) + '▒▓█▓▒' + '░'.repeat(27 - offset);
+    scanFrame = requestAnimationFrame(wave);
+  }
+
+  function progress(cleaning, { total = 0, done = 0, current = '' } = {}) {
+    const ratio = total ? done / total : 0;
+    // 服务端只提供任务名称。已有结果能唯一定位工具时才补全工具名。
+    const known = S.items.filter(it => it.name === current);
+    const task = known.length === 1 ? toolName(known[0].tool) + ' / ' + current : current;
+    $('#ovTitle').textContent = cleaning ? '正在清理…' : '正在扫描 AI 工具的数据…';
+    $('#ovBar').textContent = `[${bar(ratio, 20, '▓')}] ${Math.round(ratio * 100)}%`;
+    $('#ovSub').textContent = `> ${cleaning ? 'CLEAN' : 'SCAN'} :: ${task || '准备中'} (${done}/${total})`;
+  }
+
   async function poll() {
     for (;;) {
       const st = await api('/api/status');
       if (!st.busy) return st;
       const cleaning = st.clean.phase === 'cleaning';
-      const job = cleaning ? st.clean : st.scan;
-      $('#ovTitle').textContent = cleaning ? '正在清理…' : '正在扫描 AI 工具的数据…';
-      $('#ovBar').style.width = (job.total ? job.done / job.total * 100 : 0) + '%';
-      $('#ovSub').textContent = job.current ? `${job.current}（${job.done}/${job.total}）` : `${job.done}/${job.total}`;
+      progress(cleaning, cleaning ? st.clean : st.scan);
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
@@ -864,9 +1062,10 @@
     ov.hidden = false;
     ov.classList.remove('error');
     $('#btnRetry').hidden = true;
-    $('#ovTitle').textContent = cleaned ? '正在清理…' : '正在扫描 AI 工具的数据…';
-    $('#ovSub').textContent = '';
-    $('#ovBar').style.width = '0%';
+    hideTip();
+    stopField();
+    progress(cleaned);
+    wave(performance.now());
     try {
       // 首次打开复用五分钟内的结果；清理后的重试只读取状态，绝不重新提交清理。
       if (first && !rescan) {
@@ -893,11 +1092,12 @@
     } catch (e) {
       S.retry = () => waitIdle({ first, rescan, cleaned });
       ov.classList.add('error');
-      $('#ovTitle').textContent = '无法更新扫描结果';
+      $('#ovTitle').textContent = '[ERR] 无法更新扫描结果';
       $('#ovSub').textContent = e.message;
       $('#btnRetry').hidden = false;
       $('#btnRetry').focus();
     } finally {
+      cancelAnimationFrame(scanFrame);
       S.busy = false;
       $('#treemap').inert = !ov.hidden;
       renderFoot();
@@ -948,15 +1148,59 @@
 
   // ------------------------------------------------------------ 主题与事件
   function applyTheme(theme) {
+    // 配色只切换 CSS 变量，保留列表、详情、预览及树图滚动位置。
     document.documentElement.dataset.theme = theme;
     $('#btnTheme').innerHTML = theme === 'dark' ? ICON.sun : ICON.moon;
     store.set('theme', theme);
-    if (S.data) {
-      renderStats();
-      renderLegend();
-      renderTreemap();
-      renderList();
+  }
+
+  // 只刷新指针周围的字符格；移出、停稳、隐藏、切换视图均释放动画帧。
+  const field = $('#field');
+  const ctx = field.getContext('2d');
+  let fieldFrame, lastMove, pointerX, pointerY;
+  function stopField() {
+    cancelAnimationFrame(fieldFrame);
+    fieldFrame = null;
+    ctx?.clearRect(0, 0, field.width, field.height);
+    $('#coords').textContent = 'XY ———,———';
+  }
+  function drawField(now) {
+    const t = Math.max(0, (now - lastMove) / 600);
+    ctx.clearRect(0, 0, field.width, field.height);
+    if (t >= 1) { fieldFrame = null; return; }
+    const x0 = Math.round(pointerX / 14) * 14;
+    const y0 = Math.round(pointerY / 14) * 14;
+    for (let x = x0 - 112; x <= x0 + 112; x += 14) {
+      for (let y = y0 - 112; y <= y0 + 112; y += 14) {
+        const d = Math.hypot(x - pointerX, y - pointerY);
+        if (d > 112) continue;
+        ctx.globalAlpha = (1 - d / 112) * (1 - t) * .8;
+        ctx.fillText('·:+*'[Math.floor(d / 14 + 8 * (1 - t)) % 4], x, y);
+      }
     }
+    fieldFrame = requestAnimationFrame(drawField);
+  }
+  function bindField() {
+    const wrap = $('.map-wrap');
+    wrap.addEventListener('pointermove', e => {
+      if (!ctx || motion.matches || S.view !== 'block' || !$('#overlay').hidden || document.hidden) return;
+      const rect = wrap.getBoundingClientRect();
+      pointerX = Math.round(e.clientX - rect.left);
+      pointerY = Math.round(e.clientY - rect.top);
+      lastMove = performance.now();
+      $('#coords').textContent = 'XY ' + [pointerX, pointerY].map(n => String(n).padStart(3, '0')).join(',');
+      if (fieldFrame == null) {
+        field.width = wrap.clientWidth;
+        field.height = wrap.clientHeight;
+        ctx.font = '12px monospace';
+        ctx.fillStyle = css('--primary');
+        fieldFrame = requestAnimationFrame(drawField);
+      }
+    });
+    wrap.addEventListener('pointerleave', stopField);
+    const reset = () => { stopField(); wave(performance.now()); };
+    motion.addEventListener('change', reset);
+    document.addEventListener('visibilitychange', reset);
   }
 
   function bind() {
@@ -972,6 +1216,9 @@
       $('#search').focus();
     });
     $('#clearFilters').addEventListener('click', clearFilters);
+    bindField();
+    bindSeg('segView', 'view');
+    $('#copyTree').addEventListener('click', copyTree);
     bindSeg('segColor', 'colorBy');
     bindSeg('segSize', 'sizeBy');
     bindSeg('segMode', 'mode');
@@ -998,12 +1245,13 @@
     let timer;
     new ResizeObserver(() => {
       clearTimeout(timer);
-      timer = setTimeout(renderTreemap, 60);
+      timer = setTimeout(() => {
+        if (S.view === 'block') renderTreemap();
+      }, 60);
     }).observe($('#treemap'));
   }
 
-  const prefersDark = matchMedia('(prefers-color-scheme: dark)').matches;
-  applyTheme(store.get('theme', prefersDark ? 'dark' : 'light'));
+  applyTheme(store.get('theme') === 'light' ? 'light' : 'dark');
   bind();
   waitIdle({ first: true });
 })();
