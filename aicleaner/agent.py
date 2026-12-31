@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import APP_NAME, __version__, artifacts, engine, fsutil, paths
+from . import APP_NAME, __version__, artifacts, engine, fsutil, paths, sessions
 from .cleaner import Cleaner
 from .fsutil import format_size as fmt
 from .rules import AGE_STEPS, CATEGORIES, PRIORITIES, RULE_MAP, RULES, TOOL_MAP
@@ -19,6 +19,7 @@ from .scanner import Scanner, TOOL_NAMES, disk_info
 
 SCHEMA_VERSION = "1.0"
 create_artifact_plan = artifacts.create_artifact_plan
+create_session_plan = sessions.create_session_plan
 
 
 def schema_manifest():
@@ -27,7 +28,7 @@ def schema_manifest():
         "name": APP_NAME, "version": __version__, "schema_version": SCHEMA_VERSION,
         "platform": disk["platform"], "trash_name": disk["trash_name"],
         "exit_codes": {"0": "成功", "1": "部分失败或拦截", "2": "参数错误",
-                       "3": "前置条件阻断：软件运行中或计划无效"},
+                       "3": "前置条件阻断：需授权、软件运行中或计划无效"},
         "workflow": ["Scan/Inspect：检查占用与影响", "Plan & Confirm：预览并取得用户明确确认",
                      "Apply：仅执行确认过的计划"],
         "commands": {
@@ -36,8 +37,17 @@ def schema_manifest():
             "plan": "python3 app.py --clean --rule ID[:DAYS] --save-plan --format agent",
             "artifacts": ("python3 app.py --artifacts DIR [--age 7] [--kind old_version|backup|intermediate] "
                           "[--select REL_PATH] [--min-size 1KB] [--limit 30 | --save-plan --mode recycle] --format agent"),
+            "sessions": ("python3 app.py --sessions [--tool KEY] [--age DAYS] [--min-size 1KB] "
+                         "[--limit 30] [--current-session ID] --format agent"),
+            "session_review": ("python3 app.py --sessions --review [--session-key KEY ...] "
+                               "[--read-transcripts] [--limit 15] --format agent"),
+            "session_plan": ("python3 app.py --sessions --session-key KEY [--session-key KEY ...] "
+                             "--save-plan [--scope intermediates|all] [--mode recycle|delete] --format agent"),
             "apply": "python3 app.py --apply PLAN_ID --confirm TOKEN --format agent",
         },
+        "sessions": {"tools": list(sessions.SESSION_TOOLS), "default_scope": "intermediates",
+                     "mcp": ["list_all_sessions", "review_session_transcripts", "plan_session_clean"],
+                     "consent": "列出会话不读正文。仅在用户明确同意后开启 --read-transcripts；清理须另行确认。"},
         "tools": [{"key": k, "name": n} for k, n in TOOL_NAMES.items()],
         "priorities": {str(k): dict(v, cleanable=k <= 3) for k, v in PRIORITIES.items()},
         "mcp": {"command": "python3", "args": ["app.py", "--mcp"]},
@@ -430,7 +440,13 @@ def receipt(result):
 
 def format_agent_markdown(envelope):
     e = envelope
-    if e["action"] == "artifacts" or (e["action"] == "plan" and e.get("plan_type") == "artifact"):
+    if e["action"] in ("sessions", "session_review"):
+        lines = [e["presentation"]["markdown"]]
+        for action in e["recommended_actions"]:
+            cmd = action.get("review_command") or action.get("plan_command")
+            if cmd:
+                lines.append(f"- {action['message']}：`{cmd}`")
+    elif e["action"] == "artifacts" or (e["action"] == "plan" and e.get("plan_type") in ("artifact", "session")):
         lines = [e["presentation"]["markdown"]]
         if "apply_command" in e:
             lines.append(f"\n仅在明确确认后执行（{e['ttl_sec']} 秒内）：`{e['apply_command']}`")
@@ -595,29 +611,42 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
         mode = body["mode"]
         if mode not in ("recycle", "delete"):
             return _blocked("计划请求无效。")
-        is_artifact = body.get("plan_type") == "artifact"
-        if is_artifact:
+        kind = body.get("plan_type")
+        if kind == "artifact":
             current = artifacts.revalidate(body)
         else:
-            requests = body["requests"]
-            if not _rule_ages(requests, clean=True):
-                return _blocked("计划请求无效。")
-            running = check_running_tools({RULE_MAP[q["id"]].tool for q in requests})
+            if kind == "session":
+                tools = {r["tool"] for r in body["expected"].values()}
+            else:
+                requests = body["requests"]
+                if not _rule_ages(requests, clean=True):
+                    return _blocked("计划请求无效。")
+                tools = {RULE_MAP[q["id"]].tool for q in requests}
+            running = check_running_tools(tools)
             if running and not allow_running:
                 cmd = _command(f"--apply {plan_id} --confirm {confirm_token}")
                 names = "、".join(t["name"] for t in running)
                 return _blocked(f"{names} 仍在运行，请退出后重试。仅经单独确认才可强制执行。",
                                 "blocked_running", running_tools=running, retry_command=cmd,
                                 force_command=cmd + " --allow-running")
-            if _snapshot(engine.preview_many(requests, limit=0)) != body["summary"]:
+            if kind == "session":
+                current = sessions.revalidate(body)
+            elif _snapshot(engine.preview_many(requests, limit=0)) != body["summary"]:
                 return _blocked("目标数量、体积或拦截情况已变化，请重新预览并确认。")
         if body["expires_at"] <= time.time():
             return _blocked("计划已过期，请重新预览。", "expired")
         # 原子消费在清理之前：并发申请只有成功 unlink 的进程可执行，失败也不重放。
         path.unlink()
+    except PermissionError:
+        hint = "请向用户申请计划目录的必要权限，核准后重新预览。"
+        return _blocked("系统拒绝访问清理计划。" + hint, "permission_required", grant_hint=hint)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return _blocked("计划不存在、已使用或无法验证，请重新预览。")
-    if is_artifact:
+    if kind == "session":
+        result = receipt(sessions.execute(body, current))
+        denied = [r for r in result["items"] if r.get("access") == "permission_required"]
+        return dict(result, plan_id=plan_id, plan_type=kind, scope=body["scope"], permission_required_items=denied)
+    if kind == "artifact":
         return dict(receipt(artifacts.execute(body, current)), plan_id=plan_id, plan_type="artifact")
     cleaner = Cleaner()
     cleaner.run(requests, mode)

@@ -39,9 +39,14 @@ def is_artifact_protected(path):
     return os.path.basename(path).lower() in PROTECTED_NAMES or is_codex_protected(path)
 
 
+def is_brain_transcript(path):
+    name = os.path.basename(path).lower()
+    return name.startswith("transcript") and name.endswith(".jsonl")
+
+
 def is_protected(rule, path):
     if rule.category == "artifact":
-        return is_artifact_protected(path)
+        return is_artifact_protected(path) or (rule.tool == "antigravity" and is_brain_transcript(path))
     return (os.path.basename(path).lower() in PROTECTED_NAMES
             or (rule.tool == "codex" and is_codex_protected(path)))
 
@@ -153,11 +158,9 @@ def _walk_tree(rule, unit, observe=None):
     if rule.tool != "codex" and rule.category != "artifact":
         return (*fsutil.walk(unit.path, observe), False)
     protected = False
-    protect = is_artifact_protected if rule.category == "artifact" else is_codex_protected
-
     def check(p):
         nonlocal protected
-        protected = protected or protect(p)
+        protected = protected or (is_protected(rule, p) if rule.category == "artifact" else is_codex_protected(p))
 
     def on_file(p, size, mtime, depth):
         check(p)
