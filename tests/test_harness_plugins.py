@@ -88,12 +88,12 @@ class TestNativePlugins(FakeHome):
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(struct.unpack(">II", png[16:24]), (512, 512))
         self.assertEqual(read(PROJECT / codex["mcpServers"]), {"mcpServers": {"prune": {
-            "command": "python3", "args": ["./app.py", "--mcp"], "cwd": "."}}})
+            "command": "python3", "args": ["-B", "./app.py", "--mcp"], "cwd": "."}}})
 
     def test_mcp_paths_and_safety_rules(self):
         for name, variable in (("mcp_config.json", "PLUGIN_ROOT"), (".mcp.json", "CLAUDE_PLUGIN_ROOT")):
             self.assertEqual(read(PROJECT / name), {"mcpServers": {"prune": {
-                "command": "python3", "args": ["$" + "{" + variable + "}/app.py", "--mcp"]}}})
+                "command": "python3", "args": ["-B", "${" + variable + "}/app.py", "--mcp"]}}})
         rules, command, mdc = [(PROJECT / name).read_text(encoding="utf-8")
                                for name in ("rules/AGENTS.md", "commands/prune.md", "rules/prune.mdc")]
         self.assertFalse(rules.startswith("---"))
@@ -116,10 +116,11 @@ class TestNativePlugins(FakeHome):
             self.assertIsNone(archive.testzip())
             names = archive.namelist()
             self.assertEqual(len(names), len(set(names)))
-            expected = {*MANIFESTS, "skills/ai-cache-cleaner/SKILL.md", "app.py"}
-            for pattern in ("aicleaner/*.py", "web/*", "assets/*"):
-                expected.update(p.relative_to(PROJECT).as_posix() for p in PROJECT.glob(pattern)
-                                if p.is_file() and not p.name.startswith("."))
+            expected = {*MANIFESTS, "skills/ai-cache-cleaner/SKILL.md", "app.py",
+                        "assets/mark.svg", "assets/icon.png", "web/index.html",
+                        "web/app.css", "web/app.js", "web/tokens.css"}
+            expected.update(p.relative_to(PROJECT).as_posix() for p in PROJECT.glob("aicleaner/*.py")
+                            if p.is_file() and not p.name.startswith("."))
             self.assertEqual(set(names), expected)
             for name in names:
                 self.assertEqual(archive.read(name), (PROJECT / name).read_bytes())
@@ -128,9 +129,12 @@ class TestNativePlugins(FakeHome):
 
     def check_mcp(self, root):
         request = b'{"jsonrpc":"2.0","method":"tools/list","id":1}\n'
-        result = subprocess.run([sys.executable, "-E", "-B", root / "app.py", "--mcp"], input=request,
+        args = read(root / "mcp_config.json")["mcpServers"]["prune"]["args"]
+        args = [arg.replace("${PLUGIN_ROOT}", str(root)) for arg in args]
+        result = subprocess.run([sys.executable, "-E", *args], input=request,
                                 cwd=self.root, check=True, capture_output=True, timeout=30)
         self.assertEqual(result.stderr, b"")
+        self.assertFalse((root / "aicleaner/__pycache__").exists())
         tools = json.loads(result.stdout)["result"]["tools"]
         visible = [t for t in tools if t.get("_meta", {}).get("ui", {}).get("visibility") != ["app"]]
         self.assertEqual(len(visible), 12)
@@ -219,7 +223,7 @@ class TestHarnesses(FakeHome):
                 backup = Path(row["backup"])
                 self.assertTrue(backup.name.endswith(".prune.bak"))
                 self.assertEqual(backup.read_bytes(), before[Path(row["path"])][1])
-        command = [sys.executable, str(PROJECT / "app.py"), "--mcp"]
+        command = [sys.executable, "-B", str(PROJECT / "app.py"), "--mcp"]
         for name, path in self.configs.items():
             data = read(path)
             servers = data[keys.get(name, "mcpServers")]
@@ -233,6 +237,7 @@ class TestHarnesses(FakeHome):
             self.assertEqual(servers["prune"], expected)
         self.assertEqual(read(self.settings)["theme"], "dark")
         self.assertEqual(read(self.settings)["statusLine"]["type"], "command")
+        self.assertIn(" -B ", read(self.settings)["statusLine"]["command"])
         self.assertTrue(read(self.settings)["statusLine"]["command"].endswith(" --statusline --harness claude_code"))
         self.assertIn(b"[mcp_servers.prune]\r\n", self.codex.read_bytes())
         self.assertTrue(self.codex.read_bytes().startswith(before[self.codex][1]))
@@ -264,6 +269,19 @@ class TestHarnesses(FakeHome):
         put(self.settings, {"statusLine": custom})
         uninstall_harnesses("claude_code", apply=True)
         self.assertEqual(read(self.settings)["statusLine"], custom)
+
+    def test_uninstall_recognizes_pre_bytecode_flag_commands(self):
+        from aicleaner._harness_toml import merge
+
+        script = [sys.executable, str(PROJECT / "app.py")]
+        join = subprocess.list2cmdline if os.name == "nt" else shlex.join
+        old = join([*script, "--statusline", "--harness", "claude_code"])
+        put(self.settings, {"statusLine": {"type": "command", "command": old}})
+        put(self.codex, merge("", [*script, "--mcp"]))
+        result = uninstall_harnesses(["claude_code", "codex"], apply=True)
+        self.assertEqual(result["status"], "ok", result)
+        self.assertEqual(read(self.settings), {})
+        self.assertEqual(self.codex.read_bytes(), b"")
 
     def test_codex_update_quoted_tables_arrays_and_comments(self):
         start = ('note = """\n[mcp_servers.prune]\nnot a real table\n"""\n'
@@ -458,7 +476,7 @@ class TestHarnesses(FakeHome):
         with patch.object(sys, "frozen", True, create=True):
             self.assertEqual(harness._mcp_command(), [sys.executable, "--mcp"])
         with patch("shutil.which", return_value="/bin/prune-mcp"):
-            self.assertEqual(harness._mcp_command(), [sys.executable, str(PROJECT / "app.py"), "--mcp"])
+            self.assertEqual(harness._mcp_command(), [sys.executable, "-B", str(PROJECT / "app.py"), "--mcp"])
             with patch.dict(os.environ):
                 del os.environ["AICLEAN_FAKE_ROOT"]
                 self.assertEqual(harness._mcp_command(), ["prune-mcp"])

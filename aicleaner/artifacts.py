@@ -1,5 +1,6 @@
 """显式目录的产物审计。路径只作筛选键，清理目标必须从磁盘重新识别。"""
 import hashlib
+import heapq
 import os
 import re
 import stat
@@ -8,10 +9,10 @@ import time
 from pathlib import Path
 
 from . import engine, fsutil, paths
+from .catalog import KINDS
 from .fsutil import format_size as fmt
 from .scanner import disk_info
 
-KINDS = {"old_version": "同族旧版", "backup": "备份残留", "intermediate": "中间产物"}
 _SKIP = {".git", "node_modules", ".venv", "venv", ".hg", ".svn", ".trash", "$recycle.bin"}
 _CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox",
            ".ipynb_checkpoints", "htmlcov"}
@@ -246,15 +247,6 @@ def _relative(path, root):
     return os.path.relpath(path, root).replace(os.sep, "/")
 
 
-def _summary(items):
-    def group(rows):
-        total = sum(i["size_bytes"] for i in rows)
-        return dict(count=len(rows), total_bytes=total, total_human=fmt(total))
-
-    groups = {key: group([i for i in items if i["kind"] == key]) for key in KINDS}
-    return dict(total_items=len(items), by_kind=groups, **group(items))
-
-
 def _markdown(result):
     from .agent import _display
 
@@ -286,37 +278,53 @@ def scan_artifacts(directory, *, min_age_days=7, kinds=None, min_size=0, limit=3
                                   or not all(isinstance(p, str) and p for p in rel_paths)):
         raise ValueError("rel_paths 必须是非空相对路径列表")
     selected = None if rel_paths is None else set(rel_paths)
-    items, now = [], time.time()
-    for path, st, kind, reason, evidence in _entries(root, kinds, max_depth):
-        rel = _relative(path, root)
-        if selected is not None and rel not in selected:
-            continue
-        try:
-            measured = _measure(path, st, evidence)
-        except OSError:
-            continue
-        if measured is None:
-            continue
-        size, mtime, fingerprint = measured
-        age = int((now - mtime) // 86400)
-        floor = {".log": 3, ".patch": 7}.get(os.path.splitext(path)[1].lower(), 0)
-        if age < max(min_age_days, floor) or size < minimum:
-            continue
-        items.append(dict(rel_path=rel, kind=kind, kind_label=KINDS[kind], size_bytes=size,
-                          size_human=fmt(size), age_days=age, mtime=mtime, is_dir=stat.S_ISDIR(st.st_mode),
-                          superseded_by=_relative(evidence[0], root) if evidence else None,
-                          reason=reason, fingerprint=fingerprint))
-    if selected is not None and len(selected) != len(items):
+    groups = {key: dict(count=0, total_bytes=0) for key in KINDS}
+    now = time.time()
+
+    def candidates():
+        for path, st, kind, reason, evidence in _entries(root, kinds, max_depth):
+            rel = _relative(path, root)
+            if selected is not None and rel not in selected:
+                continue
+            try:
+                measured = _measure(path, st, evidence)
+            except OSError:
+                continue
+            if measured is None:
+                continue
+            size, mtime, fingerprint = measured
+            age = int((now - mtime) // 86400)
+            floor = {".log": 3, ".patch": 7}.get(os.path.splitext(path)[1].lower(), 0)
+            if age < max(min_age_days, floor) or size < minimum:
+                continue
+            group = groups[kind]
+            group["count"] += 1
+            group["total_bytes"] += size
+            yield dict(rel_path=rel, kind=kind, kind_label=KINDS[kind], size_bytes=size,
+                       size_human=fmt(size), age_days=age, mtime=mtime, is_dir=stat.S_ISDIR(st.st_mode),
+                       superseded_by=_relative(evidence[0], root) if evidence else None,
+                       reason=reason, fingerprint=fingerprint)
+
+    def rank(row):
+        return -row["size_bytes"], row["rel_path"]
+
+    # Version winners are determined per directory before any filtering. Limit
+    # only the presentation; plans (limit=0) still require every fingerprint.
+    shown = heapq.nsmallest(limit, candidates(), key=rank) if limit else sorted(candidates(), key=rank)
+    count = sum(group["count"] for group in groups.values())
+    if selected is not None and len(selected) != count:
         raise ValueError("所选相对路径不在当前候选集中，请重新扫描")
-    items.sort(key=lambda i: (-i["size_bytes"], i["rel_path"]))
-    shown = items[:limit or None]
+    total = sum(group["total_bytes"] for group in groups.values())
+    for group in groups.values():
+        group["total_human"] = fmt(group["total_bytes"])
+    summary = dict(total_items=count, by_kind=groups, count=count, total_bytes=total, total_human=fmt(total))
     result = dict(schema_version=agent.SCHEMA_VERSION, action="artifacts", root=root,
                   filters=dict(min_age_days=min_age_days, kinds=sorted(set(kinds)), min_size=minimum,
                                max_depth=max_depth, limit=limit),
-                  summary=_summary(items), items=shown, omitted_items=len(items) - len(shown),
+                  summary=summary, items=shown, omitted_items=count - len(shown),
                   recommended_actions=[dict(id="plan_artifact_clean", requires_confirmation=True,
                                             message="复核替代文件和用途，仅为选中的相对路径生成计划。")]
-                  if items else [])
+                  if count else [])
     result["presentation"] = {"markdown": _markdown(result)}
     return result
 

@@ -8,36 +8,15 @@ import socket
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from . import paths
+from .catalog import AI_PROVIDERS, _APIS, _CLI, _LOCAL
 from .transcripts import redact_text
 
 
-_LOCAL = {
-    "ollama": ("Ollama", "http://127.0.0.1:11434/v1"),
-    "lmstudio": ("LM Studio", "http://127.0.0.1:1234/v1"),
-}
-_APIS = {
-    "api": ("自定义 OpenAI 兼容 API", "", "", "PRUNE_AI_API_KEY"),
-    "deepseek": ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", "DEEPSEEK_API_KEY"),
-    "openai": ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY"),
-    "moonshot": ("Moonshot", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "MOONSHOT_API_KEY"),
-    "gemini_api": ("Gemini API", "https://generativelanguage.googleapis.com/v1beta/openai/",
-                   "gemini-2.5-flash", "GEMINI_API_KEY"),
-}
-_CLI = {
-    "claude": ("-p", "--output-format", "text", "--tools", ""),
-    "codex": ("exec", "-s", "read-only", "--skip-git-repo-check", "-"),
-    "gemini": ("-p", ""),
-    "kimi": ("--print",),
-    "dsh": ("--print",),
-}
-AI_PROVIDERS = ("none", "auto", *_LOCAL, *_APIS, *_CLI)
 _MAX_RESPONSE = 256 * 1024
 _TIMEOUT = 45
 
@@ -77,12 +56,14 @@ def validate_base_url(url, *, api_key=None):
     return "local" if host in ("127.0.0.1", "localhost", "::1") else "remote"
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None  # 授权只对指定目标有效，禁止转发请求和 Authorization。
-
-
 def _request_json(request, timeout):
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None  # 授权只对指定目标有效，禁止转发请求和 Authorization。
+
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(request, timeout=timeout) as response:
@@ -206,7 +187,7 @@ def detect_backends(*, probe_local_http=None):
                              remote_available=len(ids) - local))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Target:
     provider: str
     label: str
@@ -323,6 +304,7 @@ def _ask(target, row):
 
     body = {"model": target.model, "messages": [
         {"role": "system", "content": _INSTRUCTIONS}, {"role": "user", "content": text}]}
+    import urllib.request
     req = urllib.request.Request(target.endpoint.rstrip("/") + "/chat/completions",
                                  data=json.dumps(body, ensure_ascii=False).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -360,6 +342,7 @@ def merge_ai_result(row, result, target):
 
 
 def _safe_error(exc):
+    import urllib.error
     # 异常、响应体、CLI stderr 都可能含凭据或摘录；只映射为固定提示。
     if isinstance(exc, urllib.error.HTTPError):
         return f"AI 接口返回 HTTP {exc.code}"

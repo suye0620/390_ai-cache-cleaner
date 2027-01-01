@@ -1,10 +1,5 @@
 """One read-only tool per progress step. Both UIs use the normal scanner boundaries."""
-import time
-from threading import Event
-
-from . import paths
-from .rules import TOOL_MAP
-from .scanner import Scanner
+from .catalog import TOOL_MAP
 
 _EN = {"claude_desktop": "Claude Desktop", "chatgpt": "ChatGPT Desktop",
        "doubao_work": "Doubao Work", "other_ai": "Other AI tools", "model_hub": "Model cache",
@@ -19,6 +14,12 @@ def plan(tools=None, fast=False):
 
 
 def scan_unit(unit, fast=False, *, tool_status=None, cancelled=None):
+    import time
+    from threading import Event
+
+    from . import paths
+    from .scanner import Scanner
+
     if unit not in TOOL_MAP:
         raise ValueError("未知扫描单元")
     denied = Event()

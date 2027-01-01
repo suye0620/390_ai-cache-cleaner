@@ -3,11 +3,8 @@ import os
 from pathlib import Path
 
 from . import __version__
-from .server import web_dir
-
-UI_URI = "ui://prune/app.html"
-UI_MIME = "text/html;profile=mcp-app"
-
+from .catalog import UI_MIME, UI_URI
+from .paths import web_dir
 
 def render_mcp_app_html():
     """Inline the same theme tokens as the browser UI; re-read development overrides."""

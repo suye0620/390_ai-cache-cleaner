@@ -13,7 +13,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree
 
 from fixtures_cleaner import FakeHome, PROJECT, write
-from aicleaner import mcp_app, mcp_server, runtime_cache, scanner, server, sessions, statusline
+from aicleaner import _inventory, mcp_app, mcp_server, runtime_cache, scanner, server, statusline
 from aicleaner.rules import TOOL_MAP
 
 SID = "12345678-9abc-4def-8123-456789abcdef"
@@ -80,7 +80,7 @@ class TestStatus(FakeHome):
         self.assertFalse(first["stale"])
         write(self.transcript, 420)
         old = self.cache.read_bytes()
-        with patch.object(scanner.Scanner, "scan") as scan, patch.object(sessions, "_discover") as discover, \
+        with patch.object(scanner.Scanner, "scan") as scan, patch.object(_inventory, "_discover") as discover, \
                 patch("subprocess.Popen") as popen:
             for info in (self.info, dict(self.info, transcript_path=self.transcript.name,
                                         workspace={"current_dir": str(self.transcript.parent)}),

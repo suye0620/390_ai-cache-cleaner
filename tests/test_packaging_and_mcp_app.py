@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.request import urlopen
 
 from fixtures_cleaner import PROJECT, FakeHome, write
-from aicleaner import cli, mcp_server, paths, server, sessions
+from aicleaner import agent, cli, mcp_server, paths, server, sessions
 
 URI = "ui://prune/app.html"
 MIME = "text/html;profile=mcp-app"
@@ -134,7 +134,7 @@ class TestVisualApp(FakeHome):
             self.assertEqual(proc.kill.call_count, 4)
 
     def test_oversize_samples_keep_scan_totals(self):
-        raw = mcp_server.agent.scan_result(tools=["codex"])
+        raw = agent.scan_result(tools=["codex"])
         raw["items"][0]["paths"] = ["x" * 1_000_000]
         with patch.object(mcp_server.scan_units, "scan_unit", return_value=raw):
             result = request("tools/call", name="app_scan_unit", arguments={"unit": "codex"})["result"]
@@ -186,7 +186,7 @@ class TestDistribution(FakeHome):
         for root in (pkg / "_bundle", Path(self.root, "_MEI")):
             (root / "web").mkdir(parents=True)
             write(root / "assets/mark.svg")
-        with patch.object(server, "__file__", str(pkg / "server.py")):
+        with patch.object(paths, "__file__", str(pkg / "paths.py")):
             self.assertEqual(Path(server.web_dir()), pkg / "_bundle/web")
             self.assertEqual(Path(server.asset_file("mark.svg")), pkg / "_bundle/assets/mark.svg")
             with patch.object(sys, "_MEIPASS", str(Path(self.root, "_MEI")), create=True):
@@ -216,6 +216,11 @@ class TestDistribution(FakeHome):
             build["build_native"]("linux", dist, dist)
         args = freeze.call_args.args[0]
         self.assertEqual(args[args.index("--name") + 1], "prune")
+        excluded = {args[i + 1] for i, flag in enumerate(args) if flag == "--exclude-module"}
+        self.assertTrue({"tkinter", "sqlite3", "unittest", "test", "webview"} <= excluded)
+        self.assertFalse({"ssl", "urllib", "http", "compression", "email"} & excluded)
+        for name in ("index.html", "app.js", "app.css", "tokens.css"):
+            self.assertIn(f"{PROJECT / 'web' / name}{os.pathsep}web", args)
         with tarfile.open(next(dist.glob("Prune-linux-*.tar.gz"))) as archive:
             with archive.extractfile("prune") as exe:
                 self.assertEqual(exe.read(), b"executable")

@@ -9,7 +9,6 @@
     python app.py --sessions  列出跨工具会话与产物，不读聊天正文
     python app.py --serve --port 8765   只启动本地服务（开发调试用）
 """
-import argparse
 import errno
 import json
 import os
@@ -280,8 +279,7 @@ def _parse(ap, argv, options):
                 ap.error("当前操作不接受状态栏参数")
         return a, None
 
-    from aicleaner import agent, ai_review, artifacts
-    from aicleaner.harness import HARNESSES
+    from aicleaner.catalog import AI_PROVIDERS, HARNESSES, KINDS
 
     ap.add_argument("--browser", action="store_true", help="用浏览器打开界面")
     ap.add_argument("--serve", action="store_true", help="只启动本地服务，不打开窗口")
@@ -309,11 +307,11 @@ def _parse(ap, argv, options):
     ap.add_argument("--rule", action="append", metavar="ID[:DAYS]", help="指定规则和可选天数，可重复")
     ap.add_argument("--exclude-rule", action="append", metavar="ID", help="排除规则，可重复")
     ap.add_argument("--exclude-tool", action="append", metavar="KEY", help="排除工具，可重复")
-    ap.add_argument("--kind", action="append", choices=tuple(artifacts.KINDS), help="指定产物类型，可重复")
+    ap.add_argument("--kind", action="append", choices=tuple(KINDS), help="指定产物类型，可重复")
     ap.add_argument("--select", action="append", metavar="REL_PATH", help="按扫描返回的相对路径精选产物，可重复")
     ap.add_argument("--review", action="store_true", help="评估会话重要性，跨会话读取须先获授权")
     ap.add_argument("--read-transcripts", action="store_true", help="明确授权本次 Review 只读解析聊天记录并脱敏")
-    ap.add_argument("--ai-provider", choices=ai_review.AI_PROVIDERS, help="评审引擎，默认 none（离线规则）")
+    ap.add_argument("--ai-provider", choices=AI_PROVIDERS, help="评审引擎，默认 none（离线规则）")
     ap.add_argument("--ai-model", metavar="MODEL", help="指定 AI 评审模型")
     ap.add_argument("--ai-base-url", metavar="URL", help="OpenAI 兼容 API 地址；密钥仅从环境变量读取")
     ap.add_argument("--ai-consent-send", action="store_true", help="明确授权将本次脱敏摘要发送给所选 AI")
@@ -383,16 +381,25 @@ def _parse(ap, argv, options):
         ap.error("--limit 必须是非负整数")
     if a.limit is None:
         a.limit = 15 if a.review else 30 if audit or a.sessions else 20
-    a.min_size = agent.parse_size(a.min_size if a.min_size is not None else 0)
+    if a.min_size is not None:
+        from aicleaner.agent import parse_size
+        a.min_size = parse_size(a.min_size)
+    else:
+        a.min_size = 0
     a.mode = a.mode or "recycle"
     return a, filters
 
 
-class _Parser(argparse.ArgumentParser):
-    def error(self, message):
-        super().error("参数错误：" + message.replace("not allowed with argument", "不能同时使用")
-                      .replace("expected one argument", "缺少参数值")
-                      .replace("invalid choice", "无效选项").replace("invalid int value", "需要整数"))
+def _parser(title):
+    import argparse
+
+    class _Parser(argparse.ArgumentParser):
+        def error(self, message):
+            super().error("参数错误：" + message.replace("not allowed with argument", "不能同时使用")
+                          .replace("expected one argument", "缺少参数值")
+                          .replace("invalid choice", "无效选项").replace("invalid int value", "需要整数"))
+
+    return _Parser(description=title, allow_abbrev=False)
 
 
 def _windows_pipes():
@@ -424,7 +431,16 @@ def main(*defaults):
         _windows_pipes()
     sys.argv = [sys.argv[0], *(a for a in sys.argv[1:] if not a.startswith("-psn_"))]
     argv = [*defaults, *sys.argv[1:]]
-    ap = _Parser(description=APP_TITLE, allow_abbrev=False)
+    # Only the exact stdio launcher bypasses argparse. Mixed flags still go
+    # through the complete validation and structured-output checks below.
+    if argv == ["--mcp"]:
+        from aicleaner.mcp_server import serve
+        try:
+            return serve()
+        except OSError as exc:
+            print(f"系统操作失败：{exc}", file=sys.stderr)
+            return 3
+    ap = _parser(APP_TITLE)
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     options = {value.partition("=")[0] for value in argv}
     if "--ai-api-key" in options:
@@ -443,7 +459,8 @@ def main(*defaults):
         if args.mcp:
             from aicleaner.mcp_server import serve
             return serve()
-        from aicleaner import agent
+        if args.describe or args.inspect is not None or args.apply is not None:
+            from aicleaner import agent
         if args.describe:
             return _json(agent.schema_manifest())
         if args.inspect is not None:

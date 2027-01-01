@@ -1,12 +1,22 @@
 """平台路径展开；AICLEAN_FAKE_ROOT 始终使用隔离的 home，不继承真实用户目录。"""
-import glob
 import os
 import sys
-import tempfile
 from contextvars import ContextVar
 
 # UI units can report otherwise skipped permissions without changing CLI or cleanup semantics.
 scan_observer = ContextVar("scan_observer", default=None)
+
+
+def _resource_root():
+    if hasattr(sys, "_MEIPASS"):
+        return sys._MEIPASS
+    package = os.path.dirname(os.path.abspath(__file__))
+    bundled = os.path.join(package, "_bundle")
+    return bundled if os.path.isdir(bundled) else os.path.dirname(package)
+
+
+def web_dir():
+    return os.path.join(_resource_root(), "web")
 
 
 def record_error(exc):
@@ -23,7 +33,7 @@ def platform_name():
     return "linux"
 
 
-def _bases():
+def _bases(*, need_tmp=True):
     fake = os.environ.get("AICLEAN_FAKE_ROOT")
     home = os.path.abspath(os.path.join(fake, "home") if fake else os.path.expanduser("~"))
     # 既有演示与测试夹具是 Windows 布局，只有显式选择模拟平台才切换。
@@ -40,7 +50,12 @@ def _bases():
     temp = env_dir("TEMP", os.path.join(local, "Temp"))
     support, data, cache, logs, tmp = roaming, local, local, local, temp
     if platform != "windows":
-        tmp = os.path.join(home, "tmp") if fake else tempfile.gettempdir()
+        if fake:
+            tmp = os.path.join(home, "tmp")
+        elif need_tmp:
+            # Resolving the app cache must not load tempfile/shutil/compression.
+            import tempfile
+            tmp = tempfile.gettempdir()
         if platform == "macos":
             library = os.path.join(home, "Library")
             support = data = os.path.join(library, "Application Support")
@@ -77,7 +92,7 @@ def _split(pattern, mapping):
 
 def expand_one(pattern):
     """替换路径的首段，不展开通配符。"""
-    base, tail = _split(pattern, _bases())
+    base, tail = _split(pattern, _bases(need_tmp=pattern.startswith("%TMP%")))
     return os.path.normpath(os.path.join(base, tail))
 
 
@@ -86,6 +101,7 @@ def expand(pattern):
     mapping = _bases()
     base, tail = _split(pattern, mapping)
     if any(ch in tail for ch in "*?["):
+        import glob
         found = glob.glob(os.path.join(glob.escape(base), tail))
     else:
         p = os.path.normpath(os.path.join(base, tail))

@@ -1,26 +1,30 @@
 """CLI 和 MCP 共享的选择、展示与一次性清理计划。执行目标由引擎重新识别。"""
 import hashlib
-import hmac
 import json
 import os
 import re
-import secrets
 import shlex
 import stat
 import sys
-import tempfile
 import time
-from pathlib import Path
 
-from . import APP_NAME, REPORT_TITLE, __version__, artifacts, engine, fsutil, paths, sessions
-from .cleaner import Cleaner
+from . import APP_NAME, REPORT_TITLE, __version__, engine, fsutil, paths
+from .catalog import SESSION_TOOLS, UI_URI
 from .fsutil import format_size as fmt
 from .rules import AGE_STEPS, CATEGORIES, PRIORITIES, RULE_MAP, RULES, TOOL_MAP
-from .scanner import Scanner, TOOL_NAMES, disk_info
+from .scanner import Scanner, TOOL_NAMES, cleanable_size, disk_info
 
 SCHEMA_VERSION = "1.0"
-create_artifact_plan = artifacts.create_artifact_plan
-create_session_plan = sessions.create_session_plan
+
+
+def create_artifact_plan(*args, **kwargs):
+    from . import artifacts
+    return artifacts.create_artifact_plan(*args, **kwargs)
+
+
+def create_session_plan(*args, **kwargs):
+    from . import sessions
+    return sessions.create_session_plan(*args, **kwargs)
 
 
 def schema_manifest():
@@ -52,14 +56,14 @@ def schema_manifest():
                              "--save-plan [--scope intermediates|all] [--mode recycle|delete] --format agent"),
             "apply": "python3 app.py --apply PLAN_ID --confirm TOKEN --format agent",
         },
-        "sessions": {"tools": list(sessions.SESSION_TOOLS), "default_scope": "intermediates",
+        "sessions": {"tools": list(SESSION_TOOLS), "default_scope": "intermediates",
                      "mcp": ["list_all_sessions", "detect_ai_reviewers",
                              "review_session_transcripts", "plan_session_clean"],
                      "consent": "列出不读正文。跨会话读取、向 AI 发送脱敏摘要、清理须分别明确授权。"},
         "tools": [{"key": k, "name": n} for k, n in TOOL_NAMES.items()],
         "priorities": {str(k): dict(v, cleanable=k <= 3) for k, v in PRIORITIES.items()},
-        "mcp": {"command": "python3", "args": ["app.py", "--mcp"],
-                "ui": "open_prune_ui", "resource": "ui://prune/app.html"},
+        "mcp": {"command": "python3", "args": ["-B", "app.py", "--mcp"],
+                "ui": "open_prune_ui", "resource": UI_URI},
     }
     if _installed():
         manifest["mcp"].update(command="prune", args=["--mcp"])
@@ -69,7 +73,7 @@ def schema_manifest():
 
 
 def _installed():
-    return getattr(sys, "frozen", False) or Path(__file__).with_name("_bundle").is_dir()
+    return getattr(sys, "frozen", False) or os.path.isdir(os.path.join(os.path.dirname(__file__), "_bundle"))
 
 
 def _natural(value, label):
@@ -200,15 +204,6 @@ def scan_caches(*, min_size=0, limit=20, verbose=False, telemetry=False,
         if current_session:
             data["filters"]["current_session"] = current_session
     return data
-
-
-def cleanable_size(item):
-    if not item["selectable"]:
-        return 0
-    age = item.get("selected_age_days", item["default_age"]) if item["age_by"] else 0
-    if age not in AGE_STEPS:  # 用户指定的天数不一定有统计桶，不能向下取整。
-        return engine.preview(_rule(item["id"]), age, limit=0)["size"]
-    return item["buckets"][AGE_STEPS.index(age)]
 
 
 def _short(path, home):
@@ -344,22 +339,25 @@ def format_agent_scan(result, *, limit=20, min_size=0, verbose=False, filters=No
     _natural(limit, "--limit")
     threshold = parse_size(min_size)
     raw, disk = result["items"], result["disk"]
-    sizes = {i["id"]: cleanable_size(i) for i in raw}
+    groups = {str(p): dict(label=info["label"], count=0, total_bytes=0, cleanable_bytes=0)
+              for p, info in PRIORITIES.items()}
+    sizes = {}
+    for item in raw:
+        clean = sizes[item["id"]] = cleanable_size(item)
+        group = groups[str(item["priority"])]
+        group["count"] += 1
+        group["total_bytes"] += item["total"]
+        group["cleanable_bytes"] += clean
+    for group in groups.values():
+        group.update(total_human=fmt(group["total_bytes"]), cleanable_human=fmt(group["cleanable_bytes"]))
     running = _running(result["tools"], raw, sizes)
     active = {t["tool"] for t in running}
     ranked = sorted((i for i in raw if i["total"] >= threshold),
                     key=lambda i: (not i["selectable"], -sizes[i["id"]], -i["total"], i["id"]))
     items = [_item(i, sizes[i["id"]], i["tool"] in active, result["home"], verbose)
-             for i in ranked[:limit or None]]
-    total = sum(i["total"] for i in raw)
+             for i in (ranked[:limit] if limit else ranked)]
+    total = sum(g["total_bytes"] for g in groups.values())
     omitted = total - sum(i["total_bytes"] for i in items)
-    groups = {}
-    for p, info in PRIORITIES.items():
-        group = [i for i in raw if i["priority"] == p]
-        size = sum(i["total"] for i in group)
-        clean = sum(sizes[i["id"]] for i in group)
-        groups[str(p)] = dict(label=info["label"], count=len(group), total_bytes=size,
-                              total_human=fmt(size), cleanable_bytes=clean, cleanable_human=fmt(clean))
     summary = dict(
         platform=disk["platform"], trash_name=disk["trash_name"], elapsed_sec=result["elapsed"],
         scanned_at=result["scanned_at"], total_bytes=total, total_human=fmt(total),
@@ -536,6 +534,8 @@ _MAX_PLAN_BYTES = 1_000_000
 
 
 def _plan_dir():
+    import tempfile
+    from pathlib import Path
     fake = os.getenv("AICLEAN_FAKE_ROOT")
     if fake:
         root = Path(fake).absolute()
@@ -582,6 +582,7 @@ def _canonical(data):
 
 
 def _token_hash(plan_id, token, body):
+    import hmac
     # 只保存认证摘要。将 ID、确认内容、执行环境一并绑定，不能只比较令牌本身的哈希。
     context = [plan_id, body, paths.platform_name(), paths.bases()]
     return hmac.digest(token.encode("ascii"), _canonical(context), "sha256").hex()
@@ -605,6 +606,7 @@ def create_plan(requests, mode="recycle", ttl_sec=1800):
 
 
 def _save_plan(envelope, body, ttl_sec):
+    import secrets
     directory = _plan_dir()
     _expire_old(directory)
     now = time.time()
@@ -628,6 +630,7 @@ def _blocked(message, status="invalid_plan", **details):
 
 
 def apply_plan(plan_id, confirm_token, *, allow_running=False):
+    import secrets
     if type(allow_running) is not bool:
         raise ValueError("allow_running 必须是布尔值")
     if not isinstance(plan_id, str) or not _PLAN_ID.fullmatch(plan_id):
@@ -647,6 +650,7 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
             return _blocked("计划请求无效。")
         kind = body.get("plan_type")
         if kind == "artifact":
+            from . import artifacts
             current = artifacts.revalidate(body)
         else:
             if kind == "session":
@@ -664,6 +668,7 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
                                 "blocked_running", running_tools=running, retry_command=cmd,
                                 force_command=cmd + " --allow-running")
             if kind == "session":
+                from . import sessions
                 current = sessions.revalidate(body)
             elif _snapshot(engine.preview_many(requests, limit=0)) != body["summary"]:
                 return _blocked("目标数量、体积或拦截情况已变化，请重新预览并确认。")
@@ -684,6 +689,7 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
         return dict(result, plan_id=plan_id, plan_type=kind, scope=body["scope"], permission_required_items=denied)
     if kind == "artifact":
         return dict(receipt(artifacts.execute(body, current)), plan_id=plan_id, plan_type="artifact")
+    from .cleaner import Cleaner
     cleaner = Cleaner()
     cleaner.run(requests, mode)
     return dict(receipt(cleaner.status()["report"]), plan_id=plan_id)

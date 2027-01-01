@@ -1,21 +1,34 @@
 """扫描调度：并行执行所有规则，统计各工具的“其他数据”，发现未识别的 AI 目录。"""
-import csv
-import hashlib
+import heapq
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 
 from . import engine, fsutil, paths
-from .rules import (CATEGORIES, PRIORITIES, PROTECTED_NAMES, RULE_MAP, RULES, TOOLS,
+from .rules import (AGE_STEPS, CATEGORIES, PRIORITIES, PROTECTED_NAMES, RULE_MAP, RULES, TOOLS,
                     TOOL_PROTECTED_NAMES, UNKNOWN_KEYWORDS, UNKNOWN_MIN_SIZE, UNKNOWN_SCAN_DIRS)
 
 
-def _workers(size):
-    return ThreadPoolExecutor(max_workers=size, initializer=paths.scan_observer.set,
-                              initargs=(paths.scan_observer.get(),))
+def _parallel(work, items, workers):
+    """限制同时排队的任务；单工具的其他数据统计无需再启动线程。"""
+    source = iter(items)
+    batch = list(islice(source, 32))
+    if len(batch) < 2:
+        yield from map(work, batch)
+        return
+    # macOS 上流式 scandir 和 lstat 交错执行，过多线程增加切换和常驻内存。
+    if sys.platform == "darwin":
+        workers = 3
+    with ThreadPoolExecutor(max_workers=workers, initializer=paths.scan_observer.set,
+                            initargs=(paths.scan_observer.get(),)) as pool:
+        while batch:
+            yield from pool.map(work, batch)
+            batch = list(islice(source, 32))
 
 
 def running_processes():
@@ -30,7 +43,12 @@ def running_processes():
         return set()
     names = set()
     lines = os.fsdecode(out).splitlines()
-    commands = (row[0] for row in csv.reader(lines) if row) if windows else lines
+    if windows:
+        import csv
+
+        commands = (row[0] for row in csv.reader(lines) if row)
+    else:
+        commands = lines
     for cmd in commands:
         path = cmd.strip().lower().replace("\\", "/")
         name = os.path.basename(path).removesuffix(".exe")
@@ -75,6 +93,18 @@ def _item_from_rule(rule, stats):
         "newest": stats["newest"], "buckets": stats["buckets"], "top": stats["top"],
         "selectable": rule.priority <= 3,
     }
+
+
+def cleanable_size(item):
+    if not item["selectable"]:
+        return 0
+    age = item.get("selected_age_days", item["default_age"]) if item["age_by"] else 0
+    if age not in AGE_STEPS:  # 用户指定的天数不一定有统计桶，不能向下取整。
+        rid = item["id"]
+        if not isinstance(rid, str) or rid not in RULE_MAP:
+            raise ValueError(f"未知规则：{rid}（仅支持内置规则 ID）")
+        return engine.preview(RULE_MAP[rid], age, limit=0)["size"]
+    return item["buckets"][AGE_STEPS.index(age)]
 
 
 class Scanner:
@@ -134,13 +164,12 @@ class Scanner:
             self._tick(rule.name)
             return rule, stats
 
-        with _workers(8) as pool:
-            for rule, stats in pool.map(work, rules):
-                self.covered[rule.id] = stats["covered"]
-                if stats["total"] > 0:
-                    self.items[rule.id] = _item_from_rule(rule, stats)
-                else:
-                    self.items.pop(rule.id, None)
+        for rule, stats in _parallel(work, rules, 8):
+            self.covered[rule.id] = stats["covered"]
+            if stats["total"] > 0:
+                self.items[rule.id] = _item_from_rule(rule, stats)
+            else:
+                self.items.pop(rule.id, None)
 
         if rest:
             self._set(current="统计其他数据")
@@ -209,41 +238,45 @@ class Scanner:
                 seen.add(rk)
                 roots.append(root)
                 if not fsutil.is_link(root) and os.path.isdir(root):
-                    for e in fsutil.list_dir(root):
+                    for e in fsutil.iter_dir(root):
                         if (exclude and exclude(e.name)) or os.path.normcase(e.path) in skip:
                             continue
-                        s, c, m = fsutil.walk(e.path, skip=skip, exclude=exclude)
+                        s, c, m = fsutil.walk(e, skip=skip, exclude=exclude)
                         total += s
                         files += c
                         newest = max(newest, m)
                         if s:
-                            top.append((s, e.name, m))
+                            if len(top) < 10:
+                                heapq.heappush(top, (s, e.name, m))
+                            else:
+                                heapq.heappushpop(top, (s, e.name, m))
                 else:
                     s, c, m = fsutil.walk(root)
                     total, files, newest = total + s, files + c, max(newest, m)
             return tool, roots, total, files, newest, top
 
-        with _workers(6) as pool:
-            for tool, roots, total, files, newest, top in pool.map(work, selected):
-                rid = f"{tool.key}__rest"
-                if total <= 0:
-                    self.items.pop(rid, None)
-                    continue
-                top.sort(reverse=True)
-                self.items[rid] = {
-                    "id": rid, "tool": tool.key, "name": "其他数据", "category": "data", "priority": 4,
-                    "desc": "配置、登录信息、数据库、插件、记忆等未归类数据。",
-                    "impact": "本工具不会清理这部分。如需处理，请在对应软件中操作。", "note": "",
-                    "mode": "keep", "age_by": None, "default_age": 0, "paths": roots,
-                    "total": total, "files": files, "newest": newest,
-                    "buckets": [0] * 10, "selectable": False,
-                    "top": [{"name": n, "size": s, "cleanable": False, "mtime": m}
-                            for s, n, m in top[:10]],
-                }
+        for tool, roots, total, files, newest, top in _parallel(work, selected, 6):
+            rid = f"{tool.key}__rest"
+            if total <= 0:
+                self.items.pop(rid, None)
+                continue
+            top.sort(reverse=True)
+            self.items[rid] = {
+                "id": rid, "tool": tool.key, "name": "其他数据", "category": "data", "priority": 4,
+                "desc": "配置、登录信息、数据库、插件、记忆等未归类数据。",
+                "impact": "本工具不会清理这部分。如需处理，请在对应软件中操作。", "note": "",
+                "mode": "keep", "age_by": None, "default_age": 0, "paths": roots,
+                "total": total, "files": files, "newest": newest,
+                "buckets": [0] * 10, "selectable": False,
+                "top": [{"name": n, "size": s, "cleanable": False, "mtime": m}
+                        for s, n, m in top],
+            }
 
     # ------------------------------------------------------------ 未识别目录
 
     def _scan_unknown(self):
+        import hashlib
+
         known = self._rule_keys()
         home = paths.norm_key(paths.home())
         for tool in TOOLS:
@@ -251,46 +284,46 @@ class Scanner:
                 known.update(paths.norm_key(p) for p in paths.expand(pat))
         for k in [k for k in self.items if k.startswith("unk_")]:
             del self.items[k]
-        candidates = []
-        seen = set()
-        bases = set()
-        for pat in UNKNOWN_SCAN_DIRS:
-            for base in paths.expand(pat):
-                key = paths.norm_key(base)
-                if key in bases or fsutil.is_link(base):
-                    continue
-                bases.add(key)
-                for e in fsutil.list_dir(base):
-                    name = e.name.lower()
-                    if key == home and name == "workbuddy":  # 用户任务成果，不能当作未知应用目录统计
+
+        def candidates():
+            seen = set()
+            bases = set()
+            for pat in UNKNOWN_SCAN_DIRS:
+                for base in paths.expand(pat):
+                    key = paths.norm_key(base)
+                    if key in bases or fsutil.is_link(base):
                         continue
-                    if not any(kw in name for kw in UNKNOWN_KEYWORDS):
-                        continue
-                    k = paths.norm_key(e.path)
-                    if k in seen:
-                        continue
-                    seen.add(k)
-                    # 已知路径本身、已知路径内部、或包含已知路径的目录都跳过
-                    if any(k == r or k.startswith(r + os.sep) or r.startswith(k + os.sep) for r in known):
-                        continue
-                    candidates.append(e.path)
+                    bases.add(key)
+                    for e in fsutil.iter_dir(base):
+                        name = e.name.lower()
+                        if key == home and name == "workbuddy":  # 用户任务成果，不能当作未知应用目录统计
+                            continue
+                        if not any(kw in name for kw in UNKNOWN_KEYWORDS):
+                            continue
+                        k = paths.norm_key(e.path)
+                        if k in seen:
+                            continue
+                        seen.add(k)
+                        # 已知路径本身、已知路径内部、或包含已知路径的目录都跳过
+                        if any(k == r or k.startswith(r + os.sep) or r.startswith(k + os.sep) for r in known):
+                            continue
+                        yield e.path
 
         def work(p):
             return p, fsutil.walk(p)
 
-        with _workers(6) as pool:
-            for p, (size, files, newest) in pool.map(work, candidates):
-                if size < UNKNOWN_MIN_SIZE:
-                    continue
-                rid = "unk_" + hashlib.md5(os.fsencode(paths.norm_key(p))).hexdigest()[:10]
-                self.items[rid] = {
-                    "id": rid, "tool": "unknown", "name": os.path.basename(p), "category": "other",
-                    "priority": 5, "desc": "名称疑似与 AI 工具相关，但不在内置规则中。",
-                    "impact": "本工具不会清理。请确认是哪个软件的数据后，在该软件中清理或手动处理。",
-                    "note": "", "mode": "keep", "age_by": None, "default_age": 0, "paths": [p],
-                    "total": size, "files": files, "newest": newest, "buckets": [0] * 10,
-                    "selectable": False, "top": [],
-                }
+        for p, (size, files, newest) in _parallel(work, candidates(), 6):
+            if size < UNKNOWN_MIN_SIZE:
+                continue
+            rid = "unk_" + hashlib.md5(os.fsencode(paths.norm_key(p))).hexdigest()[:10]
+            self.items[rid] = {
+                "id": rid, "tool": "unknown", "name": os.path.basename(p), "category": "other",
+                "priority": 5, "desc": "名称疑似与 AI 工具相关，但不在内置规则中。",
+                "impact": "本工具不会清理。请确认是哪个软件的数据后，在该软件中清理或手动处理。",
+                "note": "", "mode": "keep", "age_by": None, "default_age": 0, "paths": [p],
+                "total": size, "files": files, "newest": newest, "buckets": [0] * 10,
+                "selectable": False, "top": [],
+            }
 
     def path_of(self, item_id):
         it = self.items.get(item_id)

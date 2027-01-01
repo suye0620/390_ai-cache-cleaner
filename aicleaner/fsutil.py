@@ -3,12 +3,10 @@
 所有遍历都不会跟随符号链接 / 目录联接（junction），删除时只删链接本身，
 避免误删链接指向的其他盘数据。
 """
-import ctypes
 import os
 import stat
 import time
-import uuid
-from urllib.parse import quote_from_bytes
+from functools import cache
 
 from . import format_size, paths
 
@@ -49,11 +47,12 @@ def walk(path, on_file=None, skip=None, on_dir=None, *, strict=False, exclude=No
     strict：整项清理前遇到无法盘点的内容时抛出异常，避免遗漏保护项。
     exclude(name)：在获取元数据前排除受保护的子项。
     """
-    path = os.path.abspath(path)
     observe = paths.scan_observer.get()
     if observe:
         observe()
     try:
+        # 只读扫描传入来自绝对根的 DirEntry；仍用新的 lstat，不能信任缓存的目录类型。
+        path = path.path if isinstance(path, os.DirEntry) else os.path.abspath(path)
         st = os.lstat(path)
     except OSError as exc:
         paths.record_error(exc)
@@ -114,6 +113,17 @@ def walk(path, on_file=None, skip=None, on_dir=None, *, strict=False, exclude=No
     return total, count, newest if count else st.st_mtime
 
 
+def iter_dir(path):
+    """只读统计逐项消费；删除及版本判断仍用 list_dir 的完整快照。"""
+    if is_link(path):
+        return
+    try:
+        with os.scandir(path) as it:
+            yield from it
+    except OSError as exc:
+        paths.record_error(exc)
+
+
 def list_dir(path):
     if is_link(path):
         return []
@@ -128,6 +138,8 @@ def list_dir(path):
 # ---------------------------------------------------------------- 删除
 
 class Result:
+    __slots__ = ("freed", "removed", "failed", "errors")
+
     def __init__(self):
         self.freed = 0
         self.removed = 0
@@ -257,7 +269,9 @@ def prune_empty_dirs(root, keep_root=True, preserve=None):
 
 # ---------------------------------------------------------------- 回收站
 
-if os.name == "nt":
+@cache
+def _shell_struct():
+    import ctypes
     from ctypes import wintypes
 
     class _SHFILEOPSTRUCTW(ctypes.Structure):
@@ -272,22 +286,17 @@ if os.name == "nt":
             ("lpszProgressTitle", wintypes.LPCWSTR),
         ]
 
-    _FO_DELETE = 3
-    _FLAGS = 0x0040 | 0x0010 | 0x0004 | 0x0400 | 0x4000  # 可撤销|不确认|静默|不弹错误|放不进回收站时提醒
-else:
-    _libc = ctypes.CDLL(None, use_errno=True)
-    if hasattr(_libc, "renamex_np"):
-        _libc.renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        _libc.renamex_np.restype = ctypes.c_int
-    if hasattr(_libc, "renameat2"):
-        _libc.renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        _libc.renameat2.restype = ctypes.c_int
+    return _SHFILEOPSTRUCTW
 
 
 def _shell_delete(chunk):
+    import ctypes
+
+    _FO_DELETE = 3
+    _FLAGS = 0x0040 | 0x0010 | 0x0004 | 0x0400 | 0x4000  # 可撤销|不确认|静默|不弹错误|放不进回收站时提醒
     # create_unicode_buffer 另补一个 NUL；让 ctypes 按 UTF-16 计算非 BMP 字符的长度。
     buf = ctypes.create_unicode_buffer("\0".join(os.path.abspath(p) for p, _ in chunk) + "\0")
-    op = _SHFILEOPSTRUCTW()
+    op = _shell_struct()()
     op.wFunc = _FO_DELETE
     op.pFrom = ctypes.cast(buf, ctypes.c_void_p)
     op.fFlags = _FLAGS
@@ -325,6 +334,20 @@ def _trash_dirs():
     return files, info
 
 
+@cache
+def _trash_libc():
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "renamex_np"):
+        libc.renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        libc.renamex_np.restype = ctypes.c_int
+    if hasattr(libc, "renameat2"):
+        libc.renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        libc.renameat2.restype = ctypes.c_int
+    return libc
+
+
 def _rename_exclusive(src, dst):
     """不跟随链接，不覆盖重名项；跨卷或不支持安全重命名时保留源文件。"""
     if os.name == "nt":
@@ -333,18 +356,23 @@ def _rename_exclusive(src, dst):
     a, b = os.fsencode(src), os.fsencode(dst)
     if b"\0" in a or b"\0" in b:
         raise OSError("路径包含 NUL")
-    if hasattr(_libc, "renamex_np"):
-        rc = _libc.renamex_np(a, b, 0x4)  # macOS RENAME_EXCL
-    elif hasattr(_libc, "renameat2"):
-        rc = _libc.renameat2(-100, a, -100, b, 1)  # Linux AT_FDCWD, RENAME_NOREPLACE
+    libc = _trash_libc()
+    if hasattr(libc, "renamex_np"):
+        rc = libc.renamex_np(a, b, 0x4)  # macOS RENAME_EXCL
+    elif hasattr(libc, "renameat2"):
+        rc = libc.renameat2(-100, a, -100, b, 1)  # Linux AT_FDCWD, RENAME_NOREPLACE
     else:
         raise OSError("当前系统不支持防覆盖重命名")
     if rc:
+        import ctypes
+
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), dst)
 
 
 def _trash_one(src, files, info):
+    import uuid
+
     # FreeDesktop Trash 1.0 §6：先独占创建 .trashinfo；移动失败只撤销本次创建的记录。
     original = os.path.basename(src)
     for attempt in range(10):
@@ -360,6 +388,8 @@ def _trash_one(src, files, info):
         try:
             if info:
                 with stream:
+                    from urllib.parse import quote_from_bytes
+
                     path = quote_from_bytes(os.fsencode(src))
                     date = time.strftime("%Y-%m-%dT%H:%M:%S")
                     stream.write(f"[Trash Info]\nPath={path}\nDeletionDate={date}\n")

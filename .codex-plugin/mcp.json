@@ -2,7 +2,7 @@
   "mcpServers": {
     "prune": {
       "command": "python3",
-      "args": ["./app.py", "--mcp"],
+      "args": ["-B", "./app.py", "--mcp"],
       "cwd": "."
     }
   }

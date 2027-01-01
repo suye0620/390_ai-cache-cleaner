@@ -14,18 +14,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import __version__, paths
-from .rules import TRAE_APPS
+from .catalog import HARNESSES, TRAE_APPS
 from .runtime_cache import cli_command
 
-HARNESSES = ("antigravity", "claude_code", "claude_desktop", "codex", "cursor",
-             "windsurf", "trae", "vscode", "opencode")
 EDITORS = {"vscode": "code", "cursor": "cursor", "windsurf": "windsurf",
            "trae": "trae", "antigravity": "antigravity"}
 
 
 def _resources():
-    from .server import _resource_root
-    return Path(_resource_root())
+    return Path(paths._resource_root())
 
 
 def _mcp_command():
@@ -33,7 +30,7 @@ def _mcp_command():
         return [sys.executable, "--mcp"]
     if not os.getenv("AICLEAN_FAKE_ROOT") and shutil.which("prune-mcp"):
         return ["prune-mcp"]
-    return [sys.executable, str(_resources() / "app.py"), "--mcp"]
+    return [sys.executable, "-B", str(_resources() / "app.py"), "--mcp"]
 
 
 def _destinations(name):
@@ -149,7 +146,8 @@ def _json_config(text, name, command, row):
                 row["notice"] = "将备份配置并替换已有 statusLine 命令"
             data[name] = value
         elif (isinstance(previous, dict) and previous.get("type") == "command"
-              and previous.get("command") in (value["command"], join(["prune", *args]))):
+              and previous.get("command") in (value["command"], join(["prune", *args]),
+                                              join([*cli_command(legacy=True), *args]))):
             del data[name]
         else:
             return text
@@ -185,7 +183,10 @@ def _config(path, name, command, row, migrating=False):
         from ._harness_toml import installer_entry, merge
         updated = merge(text, command)
         if not command and updated != text:
-            known = [_mcp_command(), ["prune-mcp"], [sys.executable, str(_resources() / "app.py"), "--mcp"]]
+            # PATH may now resolve prune-mcp; recognize both script forms as well.
+            script = [str(_resources() / "app.py"), "--mcp"]
+            known = [_mcp_command(), ["prune-mcp"], [sys.executable, "-B", *script],
+                     [sys.executable, *script]]
             if not installer_entry(text, known, strict=migrating):
                 row["notice"] = "保留用户自定义的 [mcp_servers.prune]，请手动检查是否重复"
                 return None

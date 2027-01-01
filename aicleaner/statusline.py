@@ -7,16 +7,13 @@ import sys
 import time
 
 from . import format_size, runtime_cache
-from .rules import TOOL_MAP
+from .catalog import SESSION_TOOLS, TOOL_MAP
+from .runtime_cache import _APP_CACHE, _CACHE, _FIELDS, _VERSION, _cached, _platform, app_snapshot
 
-_CACHE = "status-cache.json"
-_APP_CACHE = "app-scan.json"
 _LOCK = "status-refresh.lock"
-_VERSION = "1.0"
 _STDIN_LIMIT = 65536
 _ALIASES = {"claude": "claude_code", "claude-code": "claude_code", "code": "vscode",
             "trae-solo": "trae", "traesolo": "trae", "doubao": "doubao_work"}
-_FIELDS = ("total_bytes", "cleanable_bytes", "safe_bytes")
 
 
 def harness_key(value):
@@ -160,13 +157,13 @@ def _extra_session(index, key, sid, path):
         folder = os.path.join(parent, sid)
     else:
         return
-    from . import paths, sessions
+    from . import _inventory, paths
     if (folder in paths.allowed_bases() or folder == os.path.dirname(folder)
             or folder == paths.expand_one("~/.gemini/antigravity/scratch")
-            or sessions._protected(sid)):
+            or _inventory._protected(sid)):
         return
     # Reuse the metadata walk's link, permission, and protected-name checks.
-    item = sessions._Session(key or "claude_code", sid, "status")
+    item = _inventory._Session(key or "claude_code", sid, None)
     for member in item.children(folder):
         child = os.path.join(folder, member)
         if child != path:
@@ -202,7 +199,7 @@ def _session(index, key, sid, path):
 
 
 def _totals(items):
-    from .agent import cleanable_size
+    from .scanner import cleanable_size
 
     tools = {key: dict.fromkeys(_FIELDS, 0) for key in TOOL_MAP}
     for item in items:
@@ -233,31 +230,31 @@ def _scopes(tools, key):
     return harness, _scope(total, tool_count=len(TOOL_MAP), top_tools=breakdown[:5]), breakdown
 
 
+def session_scope(allowed, key, sid):
+    selected = allowed.intersection(SESSION_TOOLS)
+    if not sid or not selected:
+        return None
+    from ._inventory import _discover
+
+    items = _discover(selected, status_only=True)
+    return _session(_session_index(items, sid), key, sid, None)
+
+
 def scan_scopes(result, filters, harness=None, current_session=None):
     """Use the same untruncated MCP snapshot, never widen a filtered scan."""
     key, sid, _ = _context(harness, current_session, None, {})
     allowed = set(filters.get("tools") or TOOL_MAP) - set(filters.get("exclude_tools") or ())
     if key and key not in allowed:
         key = None
-    session = None
-    if sid:
-        from . import sessions
-        selected = allowed.intersection(sessions.SESSION_TOOLS)
-        if selected:
-            items = sessions._discover(selected)
-            session = _session(_session_index(items, sid), key, sid, None)
+    session = session_scope(allowed, key, sid)
     if any(filters.get(k) for k in ("priorities", "exclude_rules", "rules")):
         return dict(session=session, harness=None, all=None)
     tool, total, _ = _scopes(_totals(result["items"]), key)
     return dict(session=session, harness=tool, all=total if allowed == set(TOOL_MAP) else None)
 
 
-def _platform():
-    return os.getenv("AICLEAN_FAKE_PLATFORM") or ("windows" if os.getenv("AICLEAN_FAKE_ROOT") else sys.platform)
-
-
 def _scan(key, current, path):
-    from . import sessions
+    from . import _inventory
     from .scanner import Scanner
 
     fake = os.getenv("AICLEAN_FAKE_ROOT")
@@ -265,56 +262,14 @@ def _scan(key, current, path):
         if not fake:
             raise ValueError("模拟根目录不能为空")
         if os.path.lexists(fake):
-            sessions._checked(os.path.abspath(fake))
+            _inventory._checked(os.path.abspath(fake))
     result = Scanner().scan(include_unknown=False)
-    index = _session_index(sessions._discover(), current)
+    index = _session_index(_inventory._discover(status_only=True), current)
     _extra_session(index, key, current, path)
     data = dict(schema_version=_VERSION, platform=_platform(), updated_at=time.time(),
                 tools=_totals(result["items"]), sessions=index)
     runtime_cache.write_json(_CACHE, data)
     return data
-
-
-def _cached(name=_CACHE):
-    data = runtime_cache.read_json(name)
-    if not data or data.get("schema_version") != _VERSION or data.get("platform") != _platform():
-        return None
-    stamp = data.get("updated_at")
-    if type(stamp) not in (int, float) or not 0 <= stamp <= time.time():
-        return None
-    tools = data.get("tools")
-    if not isinstance(tools, dict) or tools.keys() != TOOL_MAP.keys():
-        return None
-    for row in tools.values():
-        if not isinstance(row, dict) or row.keys() != set(_FIELDS):
-            return None
-        if not all(type(v) is int and 0 <= v < 2**80 for v in row.values()):
-            return None
-    return data
-
-
-def app_snapshot(tools, harness, current_session):
-    """Read only. A cache miss must never trigger collect_status or a background walk."""
-    status = _cached()
-    cache = max(filter(None, (status, _cached(_APP_CACHE))), key=lambda c: c["updated_at"], default=None)
-    if not cache:
-        return dict(cached_at=None, stale=True, snapshot=[], session=None, harness=None, all=None)
-    key, sid, _ = _context(harness, current_session, None, {})
-    allowed = set(tools or TOOL_MAP)
-    if key not in allowed:
-        key = None
-    stamp = cache["updated_at"]
-    tool, total, breakdown = _scopes(cache["tools"], key)
-    session = None
-    if sid and status and isinstance(index := status.get("sessions"), dict):
-        rows = index.get(sid)
-        if isinstance(rows, list):
-            subset = [r for r in rows if isinstance(r, list) and len(r) == 3
-                      and isinstance(r[0], str) and r[0] in allowed]
-            session = _session({sid: subset}, key, sid, None)
-    return dict(cached_at=stamp, stale=time.time() - stamp > 120,
-                snapshot=[t for t in breakdown if t["key"] in allowed],
-                session=session, harness=tool, all=total if allowed == set(TOOL_MAP) else None)
 
 
 def save_app_totals(totals, started):

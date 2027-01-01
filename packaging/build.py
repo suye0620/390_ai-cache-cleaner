@@ -22,7 +22,14 @@ PLUGIN_FILES = (
     "app.py", "plugin.json", "mcp_config.json", "assets/logo.svg", "assets/mark.svg",
     "rules/AGENTS.md", "skills/ai-cache-cleaner/SKILL.md",
     ".agents/plugins/marketplace.json", ".codex-plugin/plugin.json", ".codex-plugin/mcp.json",
-    "assets/icon.png",
+    "assets/icon.png", "web/index.html", "web/app.js", "web/app.css", "web/tokens.css",
+)
+
+# Keep network, TLS and compression intact for AI review and transcript readers.
+NATIVE_EXCLUDES = (
+    "tkinter", "unittest", "pydoc", "doctest", "xmlrpc", "ftplib", "imaplib",
+    "poplib", "smtplib", "nntplib", "sqlite3", "lib2to3", "ensurepip",
+    "idlelib", "turtledemo", "turtle", "test",
 )
 
 
@@ -61,10 +68,11 @@ def build_native(target, dist, work):
         "--noconfirm", "--name", name, "--distpath", dist,
         "--workpath", work / "build", "--specpath", work,
         "--collect-submodules", "aicleaner",
-        "--add-data", f"{ROOT / 'web'}{os.pathsep}web",
         # PyInstaller's PYZ is not usable by the plugin's external python3.
         "--add-data", f"{ROOT / 'aicleaner/*.py'}{os.pathsep}aicleaner",
     ]
+    for module in NATIVE_EXCLUDES:
+        options += ["--exclude-module", module]
     for asset in PLUGIN_FILES:
         options += ["--add-data", f"{ROOT / asset}{os.pathsep}{Path(asset).parent}"]
     if target == "macos":
@@ -108,16 +116,15 @@ def build_plugins(dist):
         ".claude-plugin/marketplace.json",
         ".cursor-plugin/plugin.json", "commands/prune.md", "rules/prune.mdc",
     }
-    for pattern in ("aicleaner/*.py", "web/*.html", "web/*.css", "web/*.js",
-                    "assets/*.svg", "assets/*.ico", "assets/*.png", "assets/*.gif"):
-        names.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern)
-                     if not path.name.startswith("."))
+    names.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob("aicleaner/*.py")
+                 if not path.name.startswith("."))
     with zipfile.ZipFile(dist / f"prune-plugins-v{__version__}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(names):
             path = ROOT / name
             if path.resolve() != path or not path.is_file():
                 raise ValueError(f"Missing or linked plugin file: {name}")
-            archive.writestr(zipfile.ZipInfo(name), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+            archive.writestr(zipfile.ZipInfo(name), path.read_bytes(),
+                             compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
 
 def build_vsix(dist):

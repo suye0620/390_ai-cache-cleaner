@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fixtures_cleaner import FakeHome, PROJECT, write
-from aicleaner import agent, mcp_app, mcp_server, runtime_cache, scanner, statusline
+from aicleaner import _inventory, agent, mcp_app, mcp_server, runtime_cache, scanner, statusline
 
 
 def call(name, **args):
@@ -40,7 +40,7 @@ class InstantUI(FakeHome):
                 with patch.object(agent, "scan_caches", side_effect=AssertionError), \
                         patch.object(scanner.Scanner, "scan", side_effect=AssertionError), \
                         patch.object(statusline, "_background_refresh", side_effect=AssertionError), \
-                        patch.object(mcp_server.sessions, "_discover", side_effect=AssertionError):
+                        patch.object(_inventory, "_discover", side_effect=AssertionError):
                     start = time.perf_counter()
                     data = call("open_prune_ui", tools=["codex"], harness="codex")
                     self.assertLess(time.perf_counter() - start, .3)

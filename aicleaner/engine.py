@@ -4,7 +4,7 @@ import heapq
 import os
 import re
 import time
-from itertools import chain
+from itertools import chain, islice
 
 from . import fsutil, paths
 from .rules import AGE_STEPS, CODEX_PROTECTED_GLOBS, PROTECTED_NAMES, RULE_MAP, TOOL_PROTECTED_NAMES
@@ -45,12 +45,15 @@ def is_brain_transcript(path):
 
 
 def is_protected(rule, path):
-    name = os.path.basename(path).lower()
+    return _protected_name(rule, os.path.basename(path).lower())
+
+
+def _protected_name(rule, name):
     if name in TOOL_PROTECTED_NAMES.get(rule.tool, ()) or (rule.category == "session" and name in rule.exclude):
         return True
     if rule.category == "artifact":
-        return is_artifact_protected(path) or (rule.tool == "antigravity" and is_brain_transcript(path))
-    return name in PROTECTED_NAMES or (rule.tool == "codex" and is_codex_protected(path))
+        return is_artifact_protected(name) or (rule.tool == "antigravity" and is_brain_transcript(name))
+    return name in PROTECTED_NAMES or (rule.tool == "codex" and is_codex_protected(name))
 
 
 class Unit:
@@ -90,13 +93,22 @@ def _old_revisions(roots):
 
 def units(rule, roots=None):
     """返回 (units, covered)。covered 是本规则统计范围内的路径（用于避免重复统计）。"""
-    out, covered = [], []
-    excluded = {x.lower() for x in rule.exclude}
     if roots is None:
         roots = expand_roots(rule)
+    covered = []
+    return list(_iter_units(rule, roots, covered)), covered
+
+
+def _iter_units(rule, roots, covered, *, scan=False):
+    """只读扫描可以流式遍历 contents；规划继续使用目录快照。"""
+    excluded = {x.lower() for x in rule.exclude}
+    entries = fsutil.iter_dir if scan else fsutil.list_dir
     if rule.id == "ag_artifact_revs":
         old = set(_old_revisions(roots))
-        return [Unit(p, "entry" if p in old else "keep") for p in roots], roots
+        covered.extend(roots)
+        for path in roots:
+            yield Unit(path, "entry" if path in old else "keep")
+        return
     for root in roots:
         is_dir = not fsutil.is_link(root) and os.path.isdir(root)
         protected = is_protected(rule, root)
@@ -106,19 +118,20 @@ def units(rule, roots=None):
             protected = True
         if rule.mode == "whole" or not is_dir or protected:
             covered.append(root)
-            out.append(Unit(root, "keep" if protected else "entry"))
+            yield Unit(root, "keep" if protected else "entry")
         elif rule.mode == "contents":
             covered.append(root)
-            for e in fsutil.list_dir(root):
-                ok = not is_protected(rule, e.path) and e.name.lower() not in excluded
+            for e in entries(root):
+                name = e.name.lower()
+                ok = not _protected_name(rule, name) and name not in excluded
                 if rule.tool == "workbuddy" and not ok:
                     continue
                 if ok and rule.pattern:
                     ok = _match(e.name, rule.pattern)
-                out.append(Unit(e.path, "entry" if ok else "keep"))
+                yield Unit(e if scan else e.path, "entry" if ok else "keep")
         elif rule.mode == "files":
             covered.append(root)
-            out.append(Unit(root, "files"))
+            yield Unit(root, "files")
         elif rule.mode == "old_versions":
             groups = {}
             for e in fsutil.list_dir(root):
@@ -134,8 +147,7 @@ def units(rule, roots=None):
                 items.sort()
                 for i, (_, _, p) in enumerate(items):
                     covered.append(p)
-                    out.append(Unit(p, "keep" if i == len(items) - 1 else "entry"))
-    return out, covered
+                    yield Unit(p, "keep" if i == len(items) - 1 else "entry")
 
 
 def _walk_files(rule, unit, accept):
@@ -190,7 +202,11 @@ def scan_rule(rule, now=None):
     """统计一条规则：总占用、可清理量（按时间分档）、最大的子项。"""
     now = now or time.time()
     roots = expand_roots(rule)
-    us, covered = units(rule, roots)
+    covered = []
+    us = _iter_units(rule, roots, covered, scan=True)
+    # 只有单一单元采用文件级样本；预读两项即可决定，避免保存每个文件的 Unit。
+    first = list(islice(us, 2))
+    single = len(first) == 1
     total = files = 0
     newest = 0
     buckets = [0] * len(AGE_STEPS)
@@ -203,15 +219,17 @@ def scan_rule(rule, now=None):
         else:
             heapq.heappushpop(top, item)
 
-    for u in us:
+    def sample(p, s, m, depth=0):
+        name = p[len(unit_path) + 1:] if p != unit_path else os.path.basename(p)
+        remember(s, name, True, m)
+
+    for u in chain(first, us):
         cleanable = u.kind != "keep"
         by_file = cleanable and (u.kind == "files" or rule.age_by == "file")
         # 单个整目录也利用原有遍历采样，不二次扫描；单独的版本仍显示版本名。
-        detail = len(us) == 1 and cleanable and (by_file or rule.mode == "whole")
-
-        def sample(p, s, m, depth=0):
-            name = p[len(u.path) + 1:] if p != u.path else os.path.basename(p)
-            remember(s, name, True, m)
+        detail = single and cleanable and (by_file or rule.mode == "whole")
+        if detail:
+            unit_path = os.fspath(u.path)
 
         if by_file:
             size = count = mt = 0
@@ -246,7 +264,8 @@ def scan_rule(rule, now=None):
         files += count
         newest = max(newest, mt)
         if not detail and size:
-            remember(size, os.path.basename(u.path), cleanable, mt)
+            name = u.path.name if isinstance(u.path, os.DirEntry) else os.path.basename(u.path)
+            remember(size, name, cleanable, mt)
     if not rule.age_by:
         buckets = [buckets[0]] * len(AGE_STEPS)
     top.sort(reverse=True)

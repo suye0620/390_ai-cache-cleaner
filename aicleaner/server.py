@@ -15,8 +15,8 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
-from . import (APP_NAME, REPORT_TITLE, agent, ai_review, artifacts, engine, fsutil, paths,
-               runtime_cache, scan_units, sessions)
+from . import APP_NAME, REPORT_TITLE, engine, fsutil, paths, runtime_cache, scan_units
+from .paths import _resource_root, web_dir
 from .cleaner import Cleaner
 from .rules import RULE_MAP
 from .scanner import Scanner
@@ -88,18 +88,6 @@ def open_ui(port=0, *, spawn=None):
     return url, opened
 
 
-def _resource_root():
-    if hasattr(sys, "_MEIPASS"):
-        return sys._MEIPASS
-    package = os.path.dirname(os.path.abspath(__file__))
-    bundled = os.path.join(package, "_bundle")
-    return bundled if os.path.isdir(bundled) else os.path.dirname(package)
-
-
-def web_dir():
-    return os.path.join(_resource_root(), "web")
-
-
 def asset_file(name):
     """Only serve the public UI files, regardless of the bundle layout."""
     if name not in ("mark.svg", "app.css", "app.js", "tokens.css", "index.html"):
@@ -139,6 +127,8 @@ def _requests(data, single=False):
 
 
 def _artifact_request(data, clean):
+    from . import artifacts
+
     allowed = {"directory", "min_age_days", "kinds"}
     allowed.update({"rel_paths", "mode", "fingerprints"} if clean else {"limit"})
     if data.keys() - allowed or not isinstance(data.get("directory"), str):
@@ -156,6 +146,7 @@ def _artifact_request(data, clean):
     plan = artifacts.create_artifact_plan(**data)
     if fingerprints is not None and fingerprints != {i["rel_path"]: i["fingerprint"] for i in plan["items"]}:
         return 409, {"error": "所选产物或保留版本已变化，请重新扫描"}
+    from . import agent
     return 200, agent.apply_plan(plan["plan_id"], plan["confirm_token"])
 
 
@@ -170,6 +161,8 @@ _SESSION_FIELDS = {
 
 
 def _session_request(route, data):
+    from . import sessions
+
     if data.keys() - _SESSION_FIELDS[route]:
         raise ValueError("未知会话参数")
     if "session_keys" in data or route.endswith("/clean"):
@@ -191,6 +184,7 @@ def _session_request(route, data):
         return 403, sessions.permission_response(exc)
     if fingerprints is not None and fingerprints != {i["key"]: i["fingerprint"] for i in plan["items"]}:
         return 409, {"error": "所选会话已变化，请刷新后重新核对"}
+    from . import agent
     result = agent.apply_plan(plan["plan_id"], plan["confirm_token"])
     if "message" in result:
         # 运行中阻断的 CLI 重试命令包含令牌，不返回给 Web。
@@ -437,6 +431,7 @@ def make_handler(app, port_ref):
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
             if route == "/api/sessions/ai-backends":
+                from . import ai_review
                 return self._send(200, ai_review.detect_backends())
             if route == "/api/status":
                 return self._send(200, {"scan": app.scanner.status(), "clean": app.cleaner.status(),

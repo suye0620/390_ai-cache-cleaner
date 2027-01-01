@@ -6,13 +6,22 @@ import sys
 import time
 from contextlib import contextmanager
 
+from .catalog import TOOL_MAP
 
-def cli_command():
+_CACHE = "status-cache.json"
+_APP_CACHE = "app-scan.json"
+_VERSION = "1.0"
+_FIELDS = ("total_bytes", "cleanable_bytes", "safe_bytes")
+
+
+def cli_command(*, legacy=False):
+    """-B is not inherited by a child interpreter. Keep the old form for uninstall."""
     if getattr(sys, "frozen", False):
         return [sys.executable]
+    python = [sys.executable] if legacy else [sys.executable, "-B"]
     if os.path.isdir(os.path.join(os.path.dirname(__file__), "_bundle")):
-        return [sys.executable, "-m", "aicleaner.cli"]
-    return [sys.executable, os.path.join(os.path.dirname(os.path.dirname(__file__)), "app.py")]
+        return [*python, "-m", "aicleaner.cli"]
+    return [*python, os.path.join(os.path.dirname(os.path.dirname(__file__)), "app.py")]
 
 
 def detached_options():
@@ -77,6 +86,54 @@ def read_json(name):
             return data if isinstance(data, dict) else None
     except (OSError, ValueError, RecursionError):
         return None
+
+
+def _platform():
+    return os.getenv("AICLEAN_FAKE_PLATFORM") or ("windows" if os.getenv("AICLEAN_FAKE_ROOT") else sys.platform)
+
+
+def _cached(name=_CACHE):
+    data = read_json(name)
+    if not data or data.get("schema_version") != _VERSION or data.get("platform") != _platform():
+        return None
+    stamp = data.get("updated_at")
+    if type(stamp) not in (int, float) or not 0 <= stamp <= time.time():
+        return None
+    tools = data.get("tools")
+    if not isinstance(tools, dict) or tools.keys() != TOOL_MAP.keys():
+        return None
+    for row in tools.values():
+        if not isinstance(row, dict) or row.keys() != set(_FIELDS):
+            return None
+        if not all(type(v) is int and 0 <= v < 2**80 for v in row.values()):
+            return None
+    return data
+
+
+def app_snapshot(tools, harness, current_session):
+    """Read only. A cache miss must never trigger collect_status or a background walk."""
+    status = _cached()
+    cache = max(filter(None, (status, _cached(_APP_CACHE))), key=lambda c: c["updated_at"], default=None)
+    if not cache:
+        return dict(cached_at=None, stale=True, snapshot=[], session=None, harness=None, all=None)
+    from .statusline import _context, _scopes, _session
+
+    key, sid, _ = _context(harness, current_session, None, {})
+    allowed = set(tools or TOOL_MAP)
+    if key not in allowed:
+        key = None
+    stamp = cache["updated_at"]
+    tool, total, breakdown = _scopes(cache["tools"], key)
+    session = None
+    if sid and status and isinstance(index := status.get("sessions"), dict):
+        rows = index.get(sid)
+        if isinstance(rows, list):
+            subset = [r for r in rows if isinstance(r, list) and len(r) == 3
+                      and isinstance(r[0], str) and r[0] in allowed]
+            session = _session({sid: subset}, key, sid, None)
+    return dict(cached_at=stamp, stale=time.time() - stamp > 120,
+                snapshot=[t for t in breakdown if t["key"] in allowed],
+                session=session, harness=tool, all=total if allowed == set(TOOL_MAP) else None)
 
 
 def write_json(name, data):
