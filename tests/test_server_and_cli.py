@@ -119,6 +119,36 @@ class TestServer(SampleHome):
             self.request("/api/clean", {"items": [item]}, status=400)
         self.request("/api/clean", {"items": [item], "mode": "bad"}, status=400)
 
+    def test_web_confirmed_plans_are_single_use_and_bind_mode(self):
+        low = {"items": [{"id": "cx_logs"}]}
+        mixed = {"items": [{"id": "cc_cache"}, {"id": "cx_sessions"}]}
+        self.request("/api/plan", low, token=False, status=403)
+        with self.app.busy:
+            self.request("/api/plan", low, status=409)
+            self.request("/api/clean", low, status=409)
+        for rid in ("cx_sessions", "cc_backups"):
+            self.request("/api/clean", {"items": [{"id": rid}], "mode": "delete"}, status=400)
+        self.assertEqual(self.api("preview", low)["mode"], "delete")
+        self.assertTrue(self.api("plan", dict(low, mode="recycle"))["reversible"])
+        self.assertFalse(self.api("plan", dict(mixed, mode="delete"))["reversible"])
+        plan = self.api("plan", mixed)
+        self.assertEqual((plan["risk_tier"], plan["mode"], plan["default_mode"]), ("high", "recycle", "recycle"))
+        self.assertTrue(plan["requires_confirmation"] and plan["reversible"])
+        credentials = {k: plan[k] for k in ("plan_id", "confirm_token")}
+        self.request("/api/clean", dict(credentials, mode="delete"), status=400)
+        self.request("/api/artifacts/clean", credentials, status=409)
+        self.request("/api/clean", dict(credentials, confirm_token=""), status=409)
+        self.processes.return_value = {"codex.exe"}
+        self.request("/api/clean", credentials, status=409)
+        self.assertTrue(self.session.is_file() and self.cache.is_file())
+        self.processes.return_value = set()
+        self.assertTrue(self.api("clean", credentials)["ok"])
+        report = self.wait_idle()["clean"]["report"]
+        self.assertEqual((report["mode"], report["freed"]), ("recycle", 2560))
+        self.request("/api/clean", credentials, status=409)
+        self.assertTrue(Path(self.root, "Trash", self.session.name).is_file())
+        self.assertTrue(self.auth.is_file())
+
     def test_scan_preview_export_and_clean(self):
         before = self.snapshot()
         self.assertTrue(self.api("scan", {})["ok"])
@@ -161,6 +191,8 @@ class TestServer(SampleHome):
         self.assertIn("| 2.0 KB | 2048 |", rows[2])
         self.assertEqual(self.snapshot(), before)
 
+        self.request("/api/clean", {"items": [log]}, status=409)
+        self.processes.return_value = set()
         for mode, item, size in (("recycle", cache, 2048), ("delete", log, 1024)):
             self.assertTrue(self.api("clean", {"items": [item], "mode": mode})["ok"])
             report = self.wait_idle()["clean"]["report"]
@@ -200,7 +232,7 @@ class TestCLI(SampleHome):
             self.assertEqual(self.snapshot(), before)
         plan = json.loads(self.cli("--clean", "--dry-run", "--json"))
         self.assertTrue(plan["dry_run"])
-        self.assertEqual((plan["mode"], plan["count"], plan["size"]), ("recycle", 2, 3072))
+        self.assertEqual((plan["mode"], plan["count"], plan["size"]), ("delete", 2, 3072))
         self.assertEqual({i["id"] for i in plan["items"]}, {"cc_cache", "cx_logs"})
         for priority in ("4", "5"):
             self.assertIn("不支持清理", self.cli("--clean", "--priority", priority, code=2))

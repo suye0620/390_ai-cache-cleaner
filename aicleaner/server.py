@@ -126,37 +126,50 @@ def _requests(data, single=False):
     return requests
 
 
-def _artifact_request(data, clean):
+def _web_result(result):
+    if "message" in result:
+        # 不向界面返回可能包含令牌的强制执行命令。
+        return 409, {"error": result["message"], "status": result["status"],
+                     "running_tools": result.get("running_tools", [])}
+    return 200, result
+
+
+def _credentials(data):
+    if set(data) != {"plan_id", "confirm_token"}:
+        raise ValueError("请先预览计划，确认后仅提交 plan_id 和 confirm_token")
+    return data
+
+
+def _artifact_request(data, planning):
     from . import artifacts
 
     allowed = {"directory", "min_age_days", "kinds"}
-    allowed.update({"rel_paths", "mode", "fingerprints"} if clean else {"limit"})
+    allowed.update({"rel_paths", "mode", "fingerprints"} if planning else {"limit"})
     if data.keys() - allowed or not isinstance(data.get("directory"), str):
         raise ValueError("请指定目录，检查是否含未知参数")
-    if not clean:
+    if not planning:
         return 200, artifacts.scan_artifacts(**data)
 
-    # Web 仅回收显式勾选项，绝不能因前端漏传或传空而选中全部。
+    # Web 只为显式勾选项生成计划，不得因漏传或传空而选中全部。
     selected = data.get("rel_paths")
-    if not isinstance(selected, list) or not selected or data.get("mode", "recycle") != "recycle":
-        raise ValueError("产物审计只支持回收，rel_paths 必须是非空数组")
+    if not isinstance(selected, list) or not selected:
+        raise ValueError("rel_paths 必须是非空数组")
     fingerprints = data.pop("fingerprints", None)
     if fingerprints is not None and not isinstance(fingerprints, dict):
         raise ValueError("fingerprints 必须是对象")
     plan = artifacts.create_artifact_plan(**data)
     if fingerprints is not None and fingerprints != {i["rel_path"]: i["fingerprint"] for i in plan["items"]}:
         return 409, {"error": "所选产物或保留版本已变化，请重新扫描"}
-    from . import agent
-    return 200, agent.apply_plan(plan["plan_id"], plan["confirm_token"])
+    return 200, plan
 
 
-# Web 不能自行声明当前会话、传入目标路径、强制放行或选择永久删除。
+# Web 不接受自报当前会话、目标路径、强制放行或含聊天记录的会话计划。
 _SESSION_FIELDS = {
     "/api/sessions/list": {"tools", "min_age_days", "limit", "min_size"},
     "/api/sessions/review": {"tools", "min_age_days", "limit", "session_keys",
                              "consent_read_transcripts", "max_excerpt_chars", "ai_provider", "ai_model",
                              "ai_base_url", "ai_api_key", "consent_send_to_ai"},
-    "/api/sessions/clean": {"session_keys", "scope", "mode", "fingerprints"},
+    "/api/sessions/plan": {"session_keys", "scope", "mode", "fingerprints"},
 }
 
 
@@ -165,7 +178,7 @@ def _session_request(route, data):
 
     if data.keys() - _SESSION_FIELDS[route]:
         raise ValueError("未知会话参数")
-    if "session_keys" in data or route.endswith("/clean"):
+    if "session_keys" in data or route.endswith("/plan"):
         keys = data.get("session_keys")
         if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys):
             raise ValueError("session_keys 必须是非空字符串数组")
@@ -175,8 +188,8 @@ def _session_request(route, data):
     if route.endswith("/review"):
         return 200, sessions.review_sessions(**data)
 
-    if data.get("mode", "recycle") != "recycle" or not isinstance(data.get("fingerprints", {}), dict):
-        raise ValueError("会话只支持回收，fingerprints 必须是对象")
+    if data.get("scope", "intermediates") != "intermediates" or not isinstance(data.get("fingerprints", {}), dict):
+        raise ValueError("Web 会话计划仅支持中间产物，fingerprints 必须是对象")
     fingerprints = data.pop("fingerprints", None)
     try:
         plan = sessions.create_session_plan(**data)
@@ -184,13 +197,7 @@ def _session_request(route, data):
         return 403, sessions.permission_response(exc)
     if fingerprints is not None and fingerprints != {i["key"]: i["fingerprint"] for i in plan["items"]}:
         return 409, {"error": "所选会话已变化，请刷新后重新核对"}
-    from . import agent
-    result = agent.apply_plan(plan["plan_id"], plan["confirm_token"])
-    if "message" in result:
-        # 运行中阻断的 CLI 重试命令包含令牌，不返回给 Web。
-        return 409, {"error": result["message"], "message": result["message"], "status": result["status"],
-                     "running_tools": result.get("running_tools", [])}
-    return 200, result
+    return 200, plan
 
 
 def _reveal(path):
@@ -333,10 +340,11 @@ class App:
         threading.Thread(target=job, daemon=True).start()
         return True
 
-    def start_clean(self, requests, mode):
+    def start_clean(self, data):
+        from . import agent
+
         if not self.busy.acquire(blocking=False):
-            return False
-        self._reset_scan()
+            return 409, {"error": "正在扫描或清理"}
 
         def job():
             try:
@@ -344,8 +352,27 @@ class App:
                 self.scanner.scan([r["id"] for r in report])  # 清理后只重扫这些项
             finally:
                 self.busy.release()
-        threading.Thread(target=job, daemon=True).start()
-        return True
+        started = False
+        try:
+            if "items" in data:  # 兼容旧版仅 P1 的单次确认请求。
+                if data.keys() - {"items", "mode"}:
+                    raise ValueError("未知清理参数")
+                requests, mode = _requests(data), data.get("mode")
+                blocked = agent.check_direct(requests)
+                if blocked:
+                    return _web_result(blocked)
+            else:
+                body = agent.claim_plan(**_credentials(data), expected_type="cache")
+                if "status" in body:
+                    return _web_result(body)
+                requests, mode = body["requests"], body["mode"]
+            self._reset_scan()
+            threading.Thread(target=job, daemon=True).start()
+            started = True
+            return 200, {"ok": True}
+        finally:
+            if not started:
+                self.busy.release()
 
 
 def make_handler(app, port_ref):
@@ -460,8 +487,12 @@ def make_handler(app, port_ref):
             route = self.path.split("?", 1)[0]
             try:
                 data = self._json()
-                if route in ("/api/preview", "/api/clean"):
+                if "mode" in data and data["mode"] not in ("recycle", "delete"):
+                    raise ValueError("mode 必须是 recycle 或 delete")
+                if route in ("/api/preview", "/api/plan"):
                     items = _requests(data, single=route == "/api/preview")
+                if route == "/api/clean":
+                    return self._send(*app.start_clean(data))
                 if route == "/api/reveal":
                     if not isinstance(data.get("id"), str):
                         raise ValueError("id 必须是字符串")
@@ -482,32 +513,31 @@ def make_handler(app, port_ref):
                     prompt = "是否授权将所选会话的已脱敏摘要发送给所选 AI 进行语义评审？此操作可能使用外部接口。"
                     return self._send(403, {"status": "ai_consent_required", "error": prompt,
                                             "ai_consent_prompt": prompt})
-            if route in ("/api/artifacts/scan", "/api/artifacts/clean") or route in _SESSION_FIELDS:
+            if (route in ("/api/preview", "/api/plan", "/api/artifacts/scan", "/api/artifacts/plan",
+                          "/api/artifacts/clean", "/api/sessions/clean") or route in _SESSION_FIELDS):
                 if not app.busy.acquire(blocking=False):
                     return self._send(409, {"error": "正在扫描或清理"})
                 try:
-                    if route in _SESSION_FIELDS:
+                    from . import agent
+                    if route == "/api/preview":
+                        status, result = 200, engine.preview_many(items)
+                        result.update(agent.cache_policy(items, data.get("mode")))
+                    elif route == "/api/plan":
+                        status, result = 200, agent.create_plan(items, data.get("mode"))
+                    elif route.endswith("/clean"):
+                        session = route == "/api/sessions/clean"
+                        status, result = _web_result(agent.apply_plan(
+                            **_credentials(data), expected_type="session" if session else "artifact",
+                            expected_scope="intermediates" if session else None))
+                    elif route in _SESSION_FIELDS:
                         status, result = _session_request(route, data)
                     else:
-                        status, result = _artifact_request(data, clean=route.endswith("/clean"))
+                        status, result = _artifact_request(data, planning=route.endswith("/plan"))
                 except (ValueError, OSError) as exc:
                     status, result = 400, {"error": str(exc)}
                 finally:
                     app.busy.release()
                 return self._send(status, result)
-            if route == "/api/preview":
-                if not app.busy.acquire(blocking=False):
-                    return self._send(409, {"error": "正在扫描或清理"})
-                try:
-                    preview = engine.preview_many(items)
-                finally:
-                    app.busy.release()
-                return self._send(200, preview)
-            if route == "/api/clean":
-                mode = data.get("mode", "recycle")
-                if mode not in ("delete", "recycle"):
-                    return self._send(400, {"error": "mode 必须是 recycle 或 delete"})
-                return self._send(200, {"ok": app.start_clean(items, mode)})
             if route == "/api/reveal":
                 ps = app.scanner.path_of(data["id"])
                 return self._send(200, {"ok": idx < len(ps) and _reveal(ps[idx])})

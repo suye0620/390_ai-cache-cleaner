@@ -329,28 +329,28 @@ def scan_artifacts(directory, *, min_age_days=7, kinds=None, min_size=0, limit=3
     return result
 
 
-def create_artifact_plan(directory, *, min_age_days=7, kinds=None, rel_paths=None, mode="recycle",
+def create_artifact_plan(directory, *, min_age_days=7, kinds=None, rel_paths=None, mode=None,
                          ttl_sec=1800, min_size=0):
     from . import agent
 
-    if mode not in ("recycle", "delete"):
-        raise ValueError("清理模式只能是 recycle 或 delete")
     agent._natural(ttl_sec, "ttl_sec")
     result = scan_artifacts(directory, min_age_days=min_age_days, kinds=kinds, min_size=min_size,
                             rel_paths=rel_paths, limit=0)
     if not result["items"]:
         raise ValueError("没有可供计划的产物")
+    policy = agent.plan_policy(kind="artifact", mode=mode,
+                               high_risk=any(i.get("risk_tier") == "high" for i in result["items"]))
     expected = {i["rel_path"]: {k: i[k] for k in ("kind", "fingerprint", "superseded_by")}
                 for i in result["items"]}
     trash = disk_info()["trash_name"]
-    warning = "永久删除，无法撤销！" if mode == "delete" else f"移入{trash}，清空后才释放空间。"
-    result.update(action="plan", plan_type="artifact", dry_run=True, mode=mode, trash_name=trash,
+    warning = "永久删除，无法撤销！" if not policy["reversible"] else f"移入{trash}，清空后才释放空间。"
+    result.update(action="plan", plan_type="artifact", dry_run=True, **policy, trash_name=trash,
                   warnings=[warning], rel_paths=list(expected), recommended_actions=[])
     summary = result["summary"]
     summary.update(target_count=len(expected), size_bytes=summary["total_bytes"],
                    size_human=summary["total_human"], blocked=0)
-    result["presentation"]["markdown"] += f"\n\n只读计划：{warning} 请逐项核对，是否确认执行？"
-    body = dict(plan_type="artifact", root=result["root"], filters=result["filters"], mode=mode,
+    result["presentation"]["markdown"] += f"\n\n只读计划：{agent.policy_text(policy)}。{warning} 请逐项核对，是否确认执行？"
+    body = dict(plan_type="artifact", root=result["root"], filters=result["filters"],
                 rel_paths=list(expected), expected=expected)
     return agent._save_plan(result, body, ttl_sec)
 

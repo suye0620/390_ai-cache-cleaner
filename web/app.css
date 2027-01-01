@@ -381,6 +381,8 @@
 .row-size small { font: 11px/1.5 var(--mono); }
 .go { display: flex; }
 .side-foot { flex: none; padding: 13px var(--pad); border-top: var(--rule); }
+.risk-badge { font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--primary); }
+.risk-badge[data-tier="high"], .risk-badge[data-mode="delete"] { color: var(--danger); }
 .foot-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 .foot-sum { flex: 1; min-width: 0; font-size: 12px; }
 .foot-size { font-size: 21px; font-weight: 600; }

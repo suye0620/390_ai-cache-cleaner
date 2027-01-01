@@ -713,7 +713,7 @@ class TestSessionChannels(AgentHome):
             finally:
                 conn.close()
 
-        for route in ("list", "review", "clean"):
+        for route in ("list", "review", "plan", "clean"):
             post(route, 403, {"X-Token": "bad"})
             post(route, 403, {"Host": "invalid.local"})
             with app.busy:
@@ -728,17 +728,26 @@ class TestSessionChannels(AgentHome):
         review = post("review", session_keys=[KEY], consent_read_transcripts=True)
         self.assertIn("对话样本 [REDACTED]", str(review))
         self.assertNotIn("hide123", str(review))
-        for opts in (dict(session_keys=[]), dict(session_keys=["../a"]), dict(session_keys=[KEY], mode="delete"),
+        for opts in (dict(session_keys=[]), dict(session_keys=["../a"]), dict(session_keys=[KEY], scope="all"),
                      dict(session_keys=[KEY], allow_running=True), dict(session_keys=[KEY], path=self.h(LOG))):
-            post("clean", 400, **opts)
-        post("clean", 409, session_keys=[KEY], fingerprints={KEY: "outdated"})
+            post("plan", 400, **opts)
+        post("clean", 400, session_keys=[KEY], mode="delete")
+        post("plan", 409, session_keys=[KEY], fingerprints={KEY: "outdated"})
+        transcript = sessions.create_session_plan([KEY], scope="all")
+        post("clean", 409, plan_id=transcript["plan_id"], confirm_token=transcript["confirm_token"])
+        direct = post("plan", session_keys=[KEY], mode="delete")
+        self.assertEqual((direct["default_mode"], direct["mode"]), ("recycle", "delete"))
+        plan = post("plan", session_keys=[KEY], scope="intermediates", fingerprints={KEY: row["fingerprint"]})
+        self.assertEqual((plan["risk_tier"], plan["mode"], plan["reversible"]), ("medium", "recycle", True))
+        credentials = {k: plan[k] for k in ("plan_id", "confirm_token")}
+        post("clean", 400, mode="delete", **credentials)
         self.processes.return_value = {"antigravity.exe"}
-        blocked = post("clean", 409, session_keys=[KEY])
+        blocked = post("clean", 409, **credentials)
         self.assertEqual(blocked["status"], "blocked_running")
         self.assertNotIn("--confirm", str(blocked))
         self.processes.return_value = set()
-        receipt = post("clean", session_keys=[KEY], mode="recycle", scope="intermediates",
-                       fingerprints={KEY: row["fingerprint"]})
+        receipt = post("clean", **credentials)
+        post("clean", 409, **credentials)
         self.assertEqual((receipt["trashed_bytes"], receipt["freed_bytes"]), (32, 0))
         self.assertTrue(Path(self.h(CHAT)).exists())
         self.assertFalse(Path(self.h(LOG)).exists())

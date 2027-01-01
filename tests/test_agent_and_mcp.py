@@ -245,7 +245,7 @@ class TestPlan(AgentHome):
         return Path(self.root, "plans", plan["plan_id"] + ".json")
 
     def test_recycle_bad_token_replay_and_path_traversal(self):
-        plan = self.plan()
+        plan = self.plan("--mode", "recycle")
         self.assertRegex(plan["confirm_token"], "^[0-9a-f]{16}$")
         self.assertTrue(plan["dry_run"])
         self.assertIn(plan["confirm_token"], plan["apply_command"])
@@ -300,7 +300,7 @@ class TestPlan(AgentHome):
         plan = self.plan()
         path = self.file(plan)
         original = json.loads(path.read_bytes())
-        for patch_data in ({"mode": "delete"}, {"requests": [{"id": "cx_sessions", "age": 0}]},
+        for patch_data in ({"mode": "recycle"}, {"requests": [{"id": "cx_sessions", "age": 0}]},
                            {"expires_at": original["expires_at"] + 60}, {"summary": []},
                            {"path": str(self.auth)}, {"token_hash": 1}):
             path.write_text(json.dumps({**original, **patch_data}), encoding="utf-8")
@@ -350,7 +350,7 @@ class TestPlan(AgentHome):
         self.assertEqual(list(self.file(plan).parent.iterdir()), [])
 
     def test_partial_does_not_fall_back_to_delete(self):
-        plan = self.plan()
+        plan = self.plan("--mode", "recycle")
         Path(self.root, "Trash").write_bytes(b"not a directory")
         result = self.apply(plan, code=1)
         self.assertEqual((result["status"], result["failed"]), ("partial", 1))

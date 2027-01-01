@@ -108,8 +108,10 @@
       </div>
       <div class="side-view detail" id="viewDetail" hidden></div>
       <footer class="side-foot">
+        <div id="riskBadge" class="risk-badge" role="status" hidden></div>
         <div class="seg seg-full" id="segMode" role="tablist" aria-label="清理方式">
-          <button data-v="recycle" class="active">可恢复移除</button>
+          <button data-v="auto" class="active">按风险</button>
+          <button data-v="recycle">可恢复移除</button>
           <button data-v="delete">永久删除</button>
         </div>
         <div class="foot-row">
@@ -143,7 +145,7 @@
         </div>
       </fieldset>
     </form>
-    <div class="preview" id="artifactStatus" role="status">只读扫描。请核对替代版本和文件用途，整目录回收将包含其全部内容。</div>
+    <div class="preview" id="artifactStatus" role="status">只读扫描。请核对替代版本和文件用途，整目录清理将包含其全部内容。</div>
     <div class="audit-results" hidden>
       <table aria-label="产物审计候选项">
         <thead><tr>
@@ -198,7 +200,7 @@
     <span id="sessionSelection" class="tabular" role="status" hidden></span>
     <button class="btn" data-x>关闭</button>
     <button class="btn btn-primary" id="artifactReview" disabled>核对所选项</button>
-    <button class="btn btn-primary" id="sessionClean" hidden disabled>仅回收所选中间产物</button>
+    <button class="btn btn-primary" id="sessionClean" hidden disabled>核对所选中间产物</button>
   </div>
 </template>
 

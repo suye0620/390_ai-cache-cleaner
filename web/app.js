@@ -51,7 +51,7 @@
     const payload = body == null ? undefined : JSON.stringify(body, encodeField);
     const ctrl = new AbortController();
     const audit = path.startsWith('/api/artifacts/') || path.startsWith('/api/sessions/');
-    const longTask = path === '/api/preview' || audit;
+    const longTask = path === '/api/preview' || path === '/api/plan' || path === '/api/clean' || audit;
     // CLI 逐个会话执行，每个会话最长 45 秒。避免前端在服务仍处理时提示重试。
     const aiTime = body?.consent_send_to_ai ? body.session_keys.length * 45000 : 0;
     const timeout = setTimeout(() => ctrl.abort(), longTask ? Math.min(120000 + aiTime, 2 ** 31 - 1) : 20000);
@@ -71,7 +71,7 @@
       }
       return asBlob ? await r.blob() : await r.json();
     } catch (e) {
-      if (e.name === 'AbortError') throw new Error(audit && path.endsWith('/clean') ? '请求超时，结果未知' : '请求超时，请重试');
+      if (e.name === 'AbortError') throw new Error(path.endsWith('/clean') ? '请求超时，结果未知' : '请求超时，请重试');
       if (e instanceof TypeError) throw new Error('无法连接本地服务，请检查服务是否运行');
       if (e instanceof SyntaxError) throw new Error('服务返回的数据格式有误');
       throw e;
@@ -99,7 +99,7 @@
     freed: 0, recycled: 0, retry: null,
     colorBy: store.get('colorBy', 'priority'), sizeBy: store.get('sizeBy', 'total'),
     view: store.get('view', 'block'), folded: new Set(),
-    mode: 'recycle', zoom: null, focus: null, closed: new Set(['4', '5']), busy: false,
+    mode: 'auto', modeKey: '', zoom: null, focus: null, closed: new Set(['4', '5']), busy: false,
   };
 
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -593,19 +593,32 @@
     }
   }
 
-  // 两处预览都绑定到对应的 DOM 容器；换档、返回或关闭弹窗后，旧请求不能覆盖新结果。
-  async function preview(container, body, limit = 10) {
+  function riskLabel(tier, mode) {
+    if (tier === 'high') return '高风险 · 默认可撤销（移入废纸篓）';
+    if (tier === 'medium') return '中风险 · 需确认';
+    return mode === 'delete' ? '低风险 · 直接删除释放空间' : '低风险 · 已选择回收';
+  }
+
+  function showPreview(container, plan, limit) {
+    const summary = plan.summary || plan;
+    const count = summary.target_count ?? summary.count;
+    const samples = plan.items.flatMap(it => it.samples || []).sort((a, b) => b.size - a.size).slice(0, limit);
+    const action = plan.reversible ? `移入${trashName()}（可撤销）` : '永久删除（不可撤销）';
+    container.innerHTML = `<div class="risk-badge" data-tier="${esc(plan.risk_tier)}" data-mode="${esc(plan.mode)}">${riskLabel(plan.risk_tier, plan.mode)}</div>
+      <strong>本次：${esc(action)} · 默认：${plan.default_mode === 'delete' ? '永久删除' : '回收'}</strong>
+      <div>共 ${count.toLocaleString()} 个目标 · ${fmt(summary.size_bytes ?? summary.size)} · 安全拦截 ${summary.blocked}</div>`;
+    if (samples.length) {
+      const list = el('ol', 'samples');
+      for (const x of samples) list.append(el('li', '', `<code>${esc(x.path)}</code><span>${fmt(x.size)}</span>`));
+      container.append(el('div', 'muted', `按体积排序 · 前 ${samples.length} 条`), list);
+    }
+  }
+
+  async function preview(container, body) {
     container.textContent = '正在核对待清理的文件和目录…';
     try {
       const plan = await api('/api/preview', body);
-      if (!container.isConnected) return;
-      const samples = plan.items.flatMap((it) => it.samples).sort((a, b) => b.size - a.size).slice(0, limit);
-      container.innerHTML = `<strong><span>共 ${plan.count.toLocaleString()} 个文件/目录</span> <span>预计释放 ${fmt(plan.size)}</span> <span>安全拦截 ${plan.blocked}</span></strong>`;
-      if (samples.length) {
-        const list = el('ol', 'samples');
-        for (const x of samples) list.append(el('li', '', `<code>${esc(x.path)}</code><span>${fmt(x.size)}</span>`));
-        container.append(el('div', 'muted', `按体积排序 · 前 ${samples.length} 条`), list);
-      }
+      if (container.isConnected) showPreview(container, plan, 10);
     } catch (e) {
       container.textContent = `暂时无法预览：${e.message}`;
     }
@@ -770,6 +783,22 @@
 
   function renderFoot() {
     const sel = selectedItems();
+    const key = JSON.stringify(sel.map(requestItem));
+    // 永久删除只针对本次选择。变更范围或保留天数后恢复分级默认值。
+    if (S.mode === 'delete' && S.modeKey !== key) {
+      S.mode = 'auto';
+      syncMode();
+    }
+    S.modeKey = key;
+    const tier = sel.some(i => i.risk_tier === 'high') ? 'high'
+      : sel.length && sel.every(i => i.risk_tier === 'low') ? 'low' : 'medium';
+    const mode = S.mode === 'auto' ? (tier === 'low' ? 'delete' : 'recycle') : S.mode;
+    const badge = $('#riskBadge');
+    badge.hidden = !sel.length;
+    badge.dataset.tier = tier;
+    badge.dataset.mode = mode;
+    badge.textContent = riskLabel(tier, mode);
+    $('#segMode').classList.toggle('seg-danger', mode === 'delete');
     const size = sel.reduce((a, i) => a + cleanable(i), 0);
     const hidden = sel.filter((i) => !matches(i)).length;
     $('#selCount').textContent = sel.length ? `已选 ${sel.length} 项${hidden ? `（含筛选外 ${hidden} 项）` : ''}` : '未选择';
@@ -781,8 +810,8 @@
     $('#selSize').textContent = fmt(size);
     const b = $('#btnClean');
     b.disabled = !sel.length || !size || S.busy || Boolean(S.retry);
-    b.className = 'btn btn-lg ' + (S.mode === 'delete' ? 'btn-danger-solid' : 'btn-primary');
-    b.textContent = S.mode === 'delete' ? '永久删除' : '开始清理';
+    b.className = 'btn btn-lg ' + (mode === 'delete' ? 'btn-danger-solid' : 'btn-primary');
+    b.textContent = !sel.length ? '开始清理' : mode === 'delete' ? '预览永久删除' : '预览回收';
   }
 
   function renderAll() {
@@ -875,6 +904,7 @@
     $('#segView .active').focus();
   }
 
+  let syncMode;
   function bindSeg(id, key) {
     const buttons = [...document.querySelectorAll(`#${id} button`)];
     function sync() {
@@ -902,7 +932,6 @@
         S[key] = b.dataset.v;
         sync();
         if (key === 'mode') {
-          $('#segMode').classList.toggle('seg-danger', S.mode === 'delete');
           renderFoot();
           return;
         }
@@ -918,6 +947,7 @@
         renderTreemap();
       });
     });
+    return sync;
   }
 
   function toast(msg, type = '') {
@@ -1053,42 +1083,29 @@
     review.addEventListener('click', () => {
       const selected = chosen();
       if (!scope || !selected.length) return;
-      const payload = { ...scope, mode: 'recycle', rel_paths: selected.map(i => i.rel_path),
+      const payload = { ...scope, rel_paths: selected.map(i => i.rel_path),
         fingerprints: Object.fromEntries(selected.map(i => [i.rel_path, i.fingerprint])) };
-      const confirm = modal(`<div class="c-title"><span class="c-icon">[!]</span>将 ${selected.length} 项移入${esc(trashName())}？</div>
-        <div class="modal-body">
-          <code>${esc(scope.directory)}</code>
-          <div class="c-items">${selected.map(i => `<div class="c-item"><span class="n">${esc(i.rel_path)}${i.is_dir ? '/（整目录）' : ''}</span><span class="s">${fmt(i.size_bytes)}</span></div>`).join('')}</div>
-          <div class="c-warn">预计回收 ${total(selected)}，清空${esc(trashName())}后才释放空间。请先退出相关软件，确认这些文件无需保留。</div>
-        </div>
-        <div class="modal-footer"><button class="btn" data-x autofocus>返回核对</button><button class="btn btn-primary" data-ok>确认移入${esc(trashName())}</button></div>`);
-      confirm.querySelector('[data-ok]').addEventListener('click', async () => {
-        confirm.setAttribute('aria-busy', 'true');
-        confirm.querySelector('[data-x]').disabled = true;
-        const ok = confirm.querySelector('[data-ok]');
-        ok.disabled = true;
-        ok.textContent = '正在复核并回收…';
-        try {
-          const r = await api('/api/artifacts/clean', payload);
-          if (r.message) return reset(r.message);
-          S.recycled += r.trashed_bytes;
-          if (S.data) renderStats();
-          reset(`已移入${r.trash_name} ${r.trashed_human} · 已释放 ${r.freed_human} · 失败 ${r.failed} 项 · 拦截 ${r.blocked} 项。`
-            + `清空${r.trash_name}后才释放空间。${r.next_actions.join(' ')}`);
-          const errors = r.items.filter(i => i.failed || i.blocked);
-          if (errors.length) {
-            const details = el('div', 'c-errs');
-            details.textContent = errors.map(i => `[${i.failed ? '失败' : '拦截'}] ${i.rel_path}`).join('\n');
-            status.append(details);
-          }
-        } catch (error) {
-          reset(error.message + '。请重新扫描核对，不会自动重试。');
-        } finally {
-          confirm.close();
-          form.elements.directory.focus();
+      const details = `<code>${esc(scope.directory)}</code>
+        <div class="c-items">${selected.map(i => `<div class="c-item"><span class="n">${esc(i.rel_path)}${i.is_dir ? '/（整目录）' : ''}</span><span class="s">${fmt(i.size_bytes)}</span></div>`).join('')}</div>`;
+      confirmPlan('/api/artifacts', payload, `核对 ${selected.length} 项产物`, details, (r, error) => {
+        reset(error || auditReceipt(r));
+        const errors = r?.items.filter(i => i.failed || i.blocked);
+        if (errors?.length) {
+          const log = el('div', 'c-errs');
+          log.textContent = errors.map(i => `[${i.failed ? '失败' : '拦截'}] ${i.rel_path}`).join('\n');
+          status.append(log);
         }
+        form.elements.directory.focus();
       });
     });
+  }
+
+  function auditReceipt(r) {
+    S.recycled += r.trashed_bytes;
+    S.freed += r.freed_bytes;
+    if (S.data) renderStats();
+    const action = r.mode === 'delete' ? `已永久删除 ${r.freed_human}` : `已移入${r.trash_name} ${r.trashed_human}`;
+    return `${action} · 失败 ${r.failed} 项 · 拦截 ${r.blocked} 项。${r.trash_note} ${r.next_actions.join(' ')}`;
   }
 
   function sessionScore(row) {
@@ -1337,39 +1354,21 @@
       const chosen = selected().filter(i => i.intermediates.length);
       if (!chosen.length) return;
       const payload = {
-        session_keys: chosen.map(i => i.key), scope: 'intermediates', mode: 'recycle',
+        session_keys: chosen.map(i => i.key), scope: 'intermediates',
         fingerprints: Object.fromEntries(chosen.map(i => [i.key, i.fingerprint])),
       };
-      const confirm = modal(`<div class="c-title">仅回收 ${chosen.length} 个会话的中间产物？</div>
-        <div class="modal-body">
-          <div class="c-items">${chosen.map(i => `<div class="c-item"><bdi class="n">${esc(i.key)}</bdi><span class="s">${fmt(i.intermediate_bytes)}</span></div>`).join('')}</div>
-          <div class="c-warn">预计移入${esc(trashName())} ${total(chosen)}。保留聊天记录和最终成果。请先退出对应软件，确认临时草稿和回退快照不再需要。</div>
-        </div>
-        <div class="modal-footer"><button class="btn" data-x autofocus>返回核对</button><button class="btn btn-primary" data-ok>确认回收</button></div>`);
-      confirm.querySelector('[data-ok]').addEventListener('click', async () => {
-        confirm.setAttribute('aria-busy', 'true');
-        confirm.querySelectorAll('button').forEach(b => { b.disabled = true; });
-        confirm.querySelector('[data-ok]').textContent = '正在复核并回收…';
-        let receipt;
-        try {
-          const r = await api('/api/sessions/clean', payload);
-          S.recycled += r.trashed_bytes;
-          if (S.data) renderStats();
-          receipt = `已移入${r.trash_name} ${r.trashed_human} · 已释放 ${r.freed_human} · 失败 ${r.failed} 项 · 拦截 ${r.blocked} 项。`
-            + `清空${r.trash_name}后才释放空间。${r.next_actions.join(' ')}`;
-          for (const i of r.permission_required_items || []) receipt += ` ${i.key}：${i.grant_hint}`;
-        } catch (error) {
-          receipt = error.message + '。不会自动重试。';
-        } finally {
-          ai.reset();
-          picked.clear();
-          rows = [];
-          loaded = false;
-          render();
-          status.textContent = receipt + ' 请刷新列表核对。';
-          confirm.close();
-          refresh.focus();
-        }
+      const details = `<div class="c-items">${chosen.map(i => `<div class="c-item"><bdi class="n">${esc(i.key)}</bdi><span class="s">${fmt(i.intermediate_bytes)}</span></div>`).join('')}</div>
+        <div class="c-warn">保留聊天记录和最终成果。请确认临时草稿和回退快照不再需要。</div>`;
+      confirmPlan('/api/sessions', payload, `核对 ${chosen.length} 个会话的中间产物`, details, (r, error) => {
+        let receipt = error || auditReceipt(r);
+        for (const i of r?.permission_required_items || []) receipt += ` ${i.key}：${i.grant_hint}`;
+        ai.reset();
+        picked.clear();
+        rows = [];
+        loaded = false;
+        render();
+        status.textContent = receipt + ' 请刷新列表核对。';
+        refresh.focus();
       });
     });
     sync();
@@ -1380,49 +1379,87 @@
     return [...S.selected].map((id) => S.byId[id]).filter((i) => i && cleanable(i) > 0);
   }
 
+  // 三类清理均先取得服务端计划。切换模式使原确认立即失效，执行时只回传一次性凭据。
+  function confirmPlan(base, payload, title, details, done, initial = 'auto') {
+    const dialog = modal(`<div class="c-title">${esc(title)}</div>
+      <div class="modal-body">
+        ${details}
+        <label>清理方式 <select class="input" data-mode autocomplete="off">
+          <option value="auto">按风险选择</option>
+          <option value="recycle">移入${esc(trashName())}（可撤销）</option>
+          <option value="delete">永久删除（不可撤销）</option>
+        </select></label>
+        <div class="preview" role="status"></div>
+        <div class="processes"></div>
+        <div class="c-warn" data-warning>请先退出相关软件，核对范围和处理方式。</div>
+      </div>
+      <div class="modal-footer"><button class="btn" data-x autofocus>返回核对</button><button class="btn" data-ok disabled>等待预览</button></div>`);
+    const ok = dialog.querySelector('[data-ok]'), choice = dialog.querySelector('[data-mode]');
+    const view = dialog.querySelector('.preview'), warning = dialog.querySelector('[data-warning]');
+    choice.value = initial;
+    let credentials;
+    async function loadPlan() {
+      credentials = null;
+      ok.disabled = choice.disabled = true;
+      ok.className = 'btn';
+      ok.textContent = '等待预览';
+      view.textContent = '正在复核目标…';
+      warning.textContent = '请先退出相关软件，核对范围和处理方式。';
+      const mode = choice.value;
+      try {
+        const plan = await api(base + '/plan', mode === 'auto' ? payload : { ...payload, mode });
+        if (!dialog.open || choice.value !== mode) return;
+        const expected = plan.risk_tier === 'low' ? 'delete' : 'recycle';
+        if (!plan.dry_run || !plan.requires_confirmation || !plan.plan_id || !plan.confirm_token ||
+            !['low', 'medium', 'high'].includes(plan.risk_tier) || plan.default_mode !== expected ||
+            plan.mode !== (mode === 'auto' ? expected : mode) || plan.reversible !== (plan.mode === 'recycle')) {
+          throw new Error('处理方式与预览不符，请重新核对');
+        }
+        showPreview(view, plan, 3);
+        warning.textContent = ['请先退出相关软件。', ...plan.warnings].join(' ');
+        if (!plan.summary.target_count) {
+          ok.textContent = '没有可清理目标';
+          return;
+        }
+        credentials = { plan_id: plan.plan_id, confirm_token: plan.confirm_token };
+        ok.className = 'btn ' + (plan.reversible ? 'btn-primary' : 'btn-danger-solid');
+        ok.textContent = plan.reversible ? '确认移入' + plan.trash_name : '确认永久删除';
+        ok.disabled = false;
+      } catch (e) {
+        view.textContent = '无法生成计划：' + e.message;
+        ok.textContent = '请返回核对';
+      } finally {
+        choice.disabled = false;
+      }
+    }
+    choice.addEventListener('change', loadPlan);
+    ok.addEventListener('click', async () => {
+      if (ok.disabled || !credentials) return;
+      dialog.setAttribute('aria-busy', 'true');
+      dialog.querySelector('[data-x]').disabled = ok.disabled = choice.disabled = true;
+      ok.textContent = '正在复核并清理…';
+      let result, error;
+      try {
+        result = await api(base + '/clean', credentials);
+      } catch (e) {
+        error = e.message + '。请核对最新结果，不会自动重试。';
+      }
+      dialog.close();
+      done(result, error);
+    });
+    loadPlan();
+    return dialog;
+  }
+
   function confirmClean() {
     const sel = selectedItems();
     if (!sel.length || S.busy) return;
-    const size = sel.reduce((a, i) => a + cleanable(i), 0);
-    const mode = S.mode;
-    const del = mode === 'delete';
-    const action = del ? '永久删除' : `移到${esc(trashName())}`;
-    const cautious = sel.filter((i) => i.priority === 3);
-    const items = sel.map(requestItem);
-    const dialog = modal(`<div class="c-title"><span class="c-icon ${del ? 'danger' : ''}">${del ? '[DEL]' : '[!]'}</span>${action} ${sel.length} 项？</div>
-      <div class="modal-body">
-        <div class="muted">按扫描结果估算 ${fmt(size)}</div>
-        <div class="c-items">${sel.map((i) => `<div class="c-item"><span class="dot" style="background:${prioFill(i.priority)}"></span><span class="n">${esc(toolName(i.tool))} · ${esc(i.name)}${ageOf(i) ? `（${ageLabel(ageOf(i))}）` : ''}</span><span class="s">${fmt(cleanable(i))}</span></div>`).join('')}</div>
-        <div class="preview" role="status"></div>
-        <div class="processes"></div>
-        ${cautious.length ? `<div class="c-warn">包含 <b>${cautious.length} 项谨慎清理</b>的内容（${cautious.map((i) => esc(i.name)).join('、')}），删除后无法找回或需要重新下载。</div>` : ''}
-        <div class="c-warn">${del ? '永久删除后无法撤销，请确认上述内容不再需要。' : `清空${esc(trashName())}后才会真正释放这部分磁盘空间。`}</div>
-      </div>
-      <div class="modal-footer"><button class="btn" data-x autofocus>取消</button><button class="btn ${del ? 'btn-danger-solid' : 'btn-primary'}" data-ok>${action}</button></div>`);
+    const details = `<div class="c-items">${sel.map(i => `<div class="c-item"><span class="dot" style="background:${prioFill(i.priority)}"></span><span class="n">${esc(toolName(i.tool))} · ${esc(i.name)}${ageOf(i) ? `（${ageLabel(ageOf(i))}）` : ''}</span><span class="s">${fmt(cleanable(i))}</span></div>`).join('')}</div>`;
+    const dialog = confirmPlan('/api', { items: sel.map(requestItem) }, `核对 ${sel.length} 条规则`, details, (result, error) => {
+      if (error) toast(error, 'error');
+      waitIdle({ cleaned: result?.ok === true });
+    }, S.mode);
     showProcesses(dialog.querySelector('.processes'), sel);
-    const ok = dialog.querySelector('[data-ok]');
-    ok.disabled = true;
-    preview(dialog.querySelector('.preview'), { items }, 3).then(() => { ok.disabled = false; });
-    ok.addEventListener('click', async () => {
-      dialog.setAttribute('aria-busy', 'true');
-      dialog.querySelector('[data-x]').disabled = true;
-      ok.disabled = true;
-      try {
-        const r = await api('/api/clean', { mode, items });
-        if (!r.ok) return toast('预览、扫描或清理尚未结束，请稍后重试', 'error');
-        dialog.close();
-        await waitIdle({ cleaned: true });
-      } catch (e) {
-        // 响应丢失时无法判断服务端是否已经执行；关闭确认，仅读取最新状态。
-        dialog.close();
-        toast(e.message + '，请核对最新扫描结果', 'error');
-        await waitIdle();
-      } finally {
-        dialog.removeAttribute('aria-busy');
-        dialog.querySelector('[data-x]').disabled = false;
-        ok.disabled = false;
-      }
-    });
   }
 
   function showReport(rep) {
@@ -1734,7 +1771,7 @@
     $('#copyTree').addEventListener('click', copyTree);
     bindSeg('segColor', 'colorBy');
     bindSeg('segSize', 'sizeBy');
-    bindSeg('segMode', 'mode');
+    syncMode = bindSeg('segMode', 'mode');
     bindExport();
     document.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => quickSelect(Number(b.dataset.quick))));
     document.addEventListener('keydown', (e) => {

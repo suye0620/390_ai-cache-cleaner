@@ -1,6 +1,6 @@
 ---
 name: ai-cache-cleaner
-description: 使用 Prune 进行 AI 缓存清理、排查磁盘空间占用、审计目录和跨工具会话产物；经授权脱敏 Review 聊天记录、评估重要性，精选计划并另行确认回收。
+description: 使用 Prune 进行 AI 缓存清理、排查磁盘空间占用、审计目录和跨工具会话产物；经授权脱敏 Review 聊天记录、评估重要性，按风险预览并另行确认清理。
 ---
 
 # Prune · AI 空间修剪
@@ -26,7 +26,7 @@ MCP：`scan_ai_caches` → `inspect_cache_rule`（如 `{"rule_id":"cx_logs","age
 ### 内置规则与目录审计
 
 - 内置 `artifact` 走原有规则流程：Antigravity 的 `ag_brain_sys`、`ag_brain_scratch`、`ag_artifact_revs` 只看会话目录，不碰顶层 scratch 项目和主文档；Codex 的 `cx_intermediate`、`cx_artifacts`、`cx_plans` 以及 Claude Code 的 `cc_downloads`、`cc_plans` 涉及下载、附件或计划，先核实留存需求。
-- 自定义目录只用用户指定的本地目录。不要自行扩大到主目录、系统路径或链接；不得进入跳过目录或绕开保护名。Web 顶栏「产物审计」可按分类和天数扫描、勾选并二次确认回收。
+- 自定义目录只用用户指定的本地目录。不要自行扩大到主目录、系统路径或链接；不得进入跳过目录或绕开保护名。Web 顶栏「产物审计」可按分类和天数扫描、勾选并二次确认清理。
 
 ```sh
 python3 app.py --artifacts ./output --age 7 --kind old_version --kind backup --kind intermediate --limit 0 --format agent
@@ -58,15 +58,23 @@ python3 app.py --sessions --review --session-key KEY --format agent
 python3 app.py --clean --rule cx_logs:30 --save-plan --format agent
 ```
 
-MCP：`plan_cache_clean`，参数示例 `{"rules":[{"id":"cx_logs","age":30}],"mode":"recycle"}`。
+MCP：`plan_cache_clean`，参数示例 `{"rules":[{"id":"cx_logs","age":30}]}`。这是纯 P1 的永久删除预览。若用户想保留恢复机会，在计划参数中加 `"mode":"recycle"`，CLI 加 `--mode recycle`。
 
-会话改用 `python3 app.py --sessions --session-key KEY --save-plan --scope intermediates --format agent`，或 MCP `plan_session_clean` 传 `{"session_keys":["KEY"],"scope":"intermediates","mode":"recycle"}`。只选已核对的键，默认保留聊天记录。即使建议 `clean_all`，也仅在用户明确指定包含聊天记录后才能用 `scope=all`；两种范围都保留最终成果、记忆、受保护文件和 Codex 数据库。**读取授权、低重要性和推荐命令都不代表同意清理。** Web 界面只支持二次确认后回收所选中间产物。
+按整份计划中最高的风险说明默认方式：
+
+- **低风险 · 直接删除释放空间**：仅 P1 安全项（缓存、日志、临时文件、崩溃报告）默认 `delete`，不进回收站，无法撤销。
+- **中风险 · 需确认**：常规 P2 / P3、旧版、备份、目录产物、会话中间产物默认 `recycle`。
+- **高风险 · 默认可撤销（移入废纸篓）**：用户数据、会话记录（含归档）、`scope=all` 等默认 `recycle`。P4 / P5 仍只展示。
+
+展示 `risk_tier`、`default_mode`、`requires_confirmation`，按本次 `mode` 和 `reversible` 说明实际后果。中高风险仅在用户明确要求永久删除时才指定 `--mode delete` 或 `"mode":"delete"`。任何方式变更都须重建计划，再获明确确认。MCP App 只预览，不执行。
+
+会话改用 `python3 app.py --sessions --session-key KEY --save-plan --scope intermediates --format agent`，或 MCP `plan_session_clean` 传 `{"session_keys":["KEY"],"scope":"intermediates"}`。只选已核对的键，默认保留聊天记录。即使建议 `clean_all`，也仅在用户明确指定包含聊天记录后才能用 `scope=all`；两种范围都保留最终成果、记忆、受保护文件和 Codex 数据库。**读取授权、低重要性和推荐命令都不代表同意清理。** Web 界面只支持二次确认后清理所选中间产物。
 
 自定义目录改用 `python3 app.py --artifacts ./output --age 7 --select report_v1.md --save-plan --format agent`，或 MCP `plan_artifact_clean` 传 `{"directory":"./output","min_age_days":7,"rel_paths":["report_v1.md"],"mode":"recycle"}`。只选扫描返回的相对路径，不能传任意路径。**省略精选会纳入全部匹配项**，先前的展示上限不会限制计划。核对计划内每一项，提醒用户停止写入并退出相关程序。计划令牌不是用户确认。
 
-- 只选约定规则。1 级为安全项，2 级说明影响，3 级会话、模型等逐项确认；4、5 级只展示。禁止自行拼接路径删除。
-- 展示规则、天数、样本、目标数量、预计体积、拦截及警告。示例问法：「将把 30 天前的 Codex 日志共 N 项、X MB 移入回收站，确认执行吗？」使用实际预览值。
-- 发现目标软件运行中，先提醒用户退出，可用 `check_running_ai_tools` 复查。**计划令牌不代表同意。未经用户明确确认，严禁调用 `--yes`、`--apply`、`--mode delete` 或 `apply_cache_clean`。** 永久删除须单独明确授权，并重新展示对应计划供确认。
+- 只选约定规则，禁止自行拼接路径删除。说明影响，逐项核对会话、模型等目标。
+- 展示规则、天数、样本、目标数量、预计体积、拦截及警告。纯 P1 默认计划示例：「将永久删除 30 天前的 Codex 日志共 N 项、X MB，无法撤销。确认执行，还是改为移入回收站？」使用实际预览值。
+- 发现目标软件运行中，先提醒用户退出，可用 `check_running_ai_tools` 复查。**计划令牌不代表同意。未经用户明确确认，严禁调用 `--yes`、`--apply`、`--mode delete` 或 `apply_cache_clean`。** `--clean --yes` 仅限纯 P1；Agent 统一走下方一次性计划。
 
 ## 3. 执行已确认的计划并报告
 

@@ -242,11 +242,12 @@ def permission_response(exc):
     return dict(status="permission_required", error=hint, grant_hint=hint, message=hint)
 
 
-def create_session_plan(session_keys, *, scope="intermediates", mode="recycle", ttl_sec=1800, current_session=None):
+def create_session_plan(session_keys, *, scope="intermediates", mode=None, ttl_sec=1800, current_session=None):
     from . import agent
 
-    if scope not in ("intermediates", "all") or mode not in ("recycle", "delete"):
-        raise ValueError("scope 仅支持 intermediates/all，mode 仅支持 recycle/delete")
+    if scope not in ("intermediates", "all"):
+        raise ValueError("scope 仅支持 intermediates/all")
+    policy = agent.plan_policy(kind="session", scope=scope, mode=mode)
     keys = _keys(session_keys)
     agent._natural(ttl_sec, "ttl_sec")
     found = {s.row["key"]: s for s in _discover(current_session=current_session, target_keys=set(keys))}
@@ -277,20 +278,20 @@ def create_session_plan(session_keys, *, scope="intermediates", mode="recycle", 
                 else "仅清理中间产物，保留聊天记录和最终成果。"]
     if running:
         warnings.append("请先退出：" + "、".join(t["name"] for t in running))
-    warnings.append("永久删除，无法撤销！" if mode == "delete" else f"移入{trash}，清空后才释放空间。")
+    warnings.append("永久删除，无法撤销！" if not policy["reversible"] else f"移入{trash}，清空后才释放空间。")
     total = sum(r["size_bytes"] for r in rows)
     summary = dict(size_bytes=total, size_human=fmt(total), target_count=sum(r["count"] for r in rows),
                    session_count=len(rows), running_tools=running, blocked=0)
-    lines = [f"## 会话清理预览 · {len(rows)} 个会话 / {fmt(total)}", *warnings]
+    lines = [f"## 会话清理预览 · {len(rows)} 个会话 / {fmt(total)}", agent.policy_text(policy), *warnings]
     for r in rows:
         names = [i["rel_path"] for i in r["intermediates"]] + r["transcript_paths"]
         lines.append(f"- {agent._display(r['key'])} · {r['size_human']}：" + agent._display("、".join(names)))
     lines.append("请核对范围、目标和模式，是否确认执行？")
     envelope = dict(schema_version=agent.SCHEMA_VERSION, action="plan", plan_type="session", dry_run=True,
-                    scope=scope, mode=mode, session_keys=keys, summary=summary, items=rows, warnings=warnings,
+                    scope=scope, **policy, session_keys=keys, summary=summary, items=rows, warnings=warnings,
                     trash_name=trash, presentation={"markdown": "\n".join(lines)})
     expected = {r["key"]: {k: r[k] for k in ("tool", "fingerprint", "count")} for r in rows}
-    return agent._save_plan(envelope, dict(plan_type="session", expected=expected, mode=mode, scope=scope), ttl_sec)
+    return agent._save_plan(envelope, dict(plan_type="session", expected=expected, scope=scope), ttl_sec)
 
 
 def revalidate(body):

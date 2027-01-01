@@ -338,7 +338,9 @@ class TestChannels(AgentHome):
         def post(route, status=200, headers=None, **kw):
             conn = HTTPConnection(*httpd.server_address, timeout=5)
             try:
-                payload = json.dumps(dict({"directory": self.out}, **kw)).encode()
+                if route != "clean":
+                    kw.setdefault("directory", self.out)
+                payload = json.dumps(kw).encode()
                 conn.request("POST", "/api/artifacts/" + route, payload,
                              {"X-Token": app.token, "Content-Type": "application/json", **(headers or {})})
                 with conn.getresponse() as resp:
@@ -348,26 +350,37 @@ class TestChannels(AgentHome):
             finally:
                 conn.close()
 
-        for route in ("scan", "clean"):
+        for route in ("scan", "plan", "clean"):
             post(route, 403, {"X-Token": "bad"})
             post(route, 403, {"Host": "invalid.local"})
             with app.busy:
                 post(route, 409)
         post("scan", 400, directory=os.path.abspath(os.sep))
         post("clean", 400)
-        post("clean", 400, rel_paths=[])
-        post("clean", 400, rel_paths=["../log.tmp"])
+        post("plan", 400)
+        post("plan", 400, rel_paths=[])
+        post("plan", 400, rel_paths=["../log.tmp"])
         post("clean", 400, rel_paths=["log.tmp"], mode="delete")
         data = post("scan", kinds=["backup"], min_age_days=7)
         row, = data["items"]
         self.assertEqual(row["rel_path"], "log.tmp")
-        post("clean", 409, rel_paths=["log.tmp"], fingerprints={"log.tmp": "stale"})
+        post("plan", 409, rel_paths=["log.tmp"], fingerprints={"log.tmp": "stale"})
+        plan = post("plan", rel_paths=["log.tmp"], fingerprints={"log.tmp": row["fingerprint"]})
+        self.assertEqual((plan["risk_tier"], plan["mode"], plan["reversible"]), ("medium", "recycle", True))
         self.assertTrue(Path(self.out, "log.tmp").is_file())
-        receipt = post("clean", rel_paths=["log.tmp"], mode="recycle",
-                       fingerprints={"log.tmp": row["fingerprint"]})
+        credentials = {k: plan[k] for k in ("plan_id", "confirm_token")}
+        post("clean", 400, mode="delete", **credentials)
+        receipt = post("clean", **credentials)
+        post("clean", 409, **credentials)
         self.assertEqual((receipt["trashed_bytes"], receipt["freed_bytes"]), (2048, 0))
         self.assertFalse(Path(self.out, "log.tmp").is_file())
         self.assertTrue(Path(self.out, "x_v1.md").is_file())
+        direct = post("plan", rel_paths=["x_v1.md"], mode="delete")
+        self.assertFalse(direct["reversible"])
+        self.assertTrue(Path(self.out, "x_v1.md").is_file())
+        result = post("clean", plan_id=direct["plan_id"], confirm_token=direct["confirm_token"])
+        self.assertGreater(result["freed_bytes"], 0)
+        self.assertEqual(result["trashed_bytes"], 0)
         self.assertFalse(app.busy.locked())
 
 

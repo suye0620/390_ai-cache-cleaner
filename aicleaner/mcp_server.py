@@ -36,7 +36,9 @@ _FILTERS = {"tools": _TOOLS, "exclude_tools": _TOOLS, "exclude_rules": _array(_T
 _RULE = _object({"id": _TEXT, "age": _NUMBER}, ["id"])
 _ARTIFACT_FILTERS = {"directory": _TEXT, "min_age_days": dict(_NUMBER, default=7),
                      "kinds": _array({"type": "string", "enum": list(KINDS)})}
-_MODE = {"type": "string", "enum": ["recycle", "delete"], "default": "recycle"}
+_MODE = {"type": "string", "enum": ["recycle", "delete"],
+         "description": "省略时按风险分级：仅纯 P1 安全缓存默认 delete，其余默认 recycle（可撤销）。"
+                        "只有用户明确要求永久删除时才传 delete。"}
 _SIZE = {"anyOf": [_NUMBER, _TEXT]}
 _SESSION_FILTERS = {"tools": _array({"type": "string", "enum": list(SESSION_TOOLS)}),
                     "min_age_days": dict(_NUMBER, default=0), "min_size": _SIZE}
@@ -60,16 +62,17 @@ TOOLS = [
           {"rule_id": _TEXT, "age_days": _NUMBER, "sample_limit": dict(_NUMBER, default=10)},
           ["rule_id"]),
     _tool("plan_cache_clean", "预览并保存计划，不清理。rules 支持 id、id:天数 或含 id/age 的对象数组。"
-          "默认只选 1 级。展示范围、模式和风险，等待用户明确确认后才能执行。",
+          "默认只选 1 级。纯 P1 安全项默认直接删除；混合、P2/P3 和会话默认回收，P4/P5 只展示。"
+          "展示范围、模式和风险，等待用户明确确认后才能执行。",
           {**_FILTERS, "priorities": _array({"type": "integer", "enum": [1, 2, 3]}),
            "rules": {"anyOf": [_TEXT, _array({"anyOf": [_TEXT, _RULE]})]}, "age_days": _NUMBER,
-           "mode": _MODE}),
+           "mode": _MODE}, meta={"ui": _UI}),
     _tool("scan_stale_artifacts", "只读审计指定目录的旧版、备份与中间产物。结合替代文件和原因逐项核对。"
           "min_size 可用字节或 10MB；limit=0 不限。",
           {**_ARTIFACT_FILTERS, "min_size": _SIZE, "limit": dict(_NUMBER, default=30)}, ["directory"]),
-    _tool("plan_artifact_clean", "重扫并保存只读产物计划。用 rel_paths 精选扫描返回的相对路径；"
+    _tool("plan_artifact_clean", "重扫并保存只读产物计划，默认回收。用 rel_paths 精选扫描返回的相对路径；"
           "省略则包含全部匹配项，不继承扫描的大小和数量限制。须用户明确确认后才能用 apply_cache_clean 执行。",
-          {**_ARTIFACT_FILTERS, "rel_paths": _array(_TEXT), "mode": _MODE}, ["directory"]),
+          {**_ARTIFACT_FILTERS, "rel_paths": _array(_TEXT), "mode": _MODE}, ["directory"], meta={"ui": _UI}),
     _tool("list_all_sessions", "只读列出会话、中间产物、成果、大小与权限状态。不读取聊天正文；limit=0 不限。",
           {**_SESSION_FILTERS, "limit": dict(_NUMBER, default=30),
            "include_permission_errors": {"type": "boolean", "default": True}}),
@@ -82,11 +85,11 @@ TOOLS = [
            "consent_read_transcripts": _FLAG,
            "ai_provider": {"type": "string", "enum": list(AI_PROVIDERS)},
            "ai_model": _TEXT, "ai_base_url": _TEXT, "consent_send_to_ai": _FLAG}, open_world=True),
-    _tool("plan_session_clean", "按会话键生成一次性计划，不清理。默认仅中间产物；仅在用户明确指定时用 all"
-          " 包含聊天记录。核对计划并另获执行确认后才可用 apply_cache_clean。",
+    _tool("plan_session_clean", "按会话键生成一次性计划，不清理。默认仅中间产物（中风险）；仅在用户明确指定时"
+          "用 all 包含聊天记录（高风险）。两者默认回收。核对计划并另获执行确认后才可用 apply_cache_clean。",
           {"session_keys": _array(_TEXT), "mode": _MODE,
            "scope": {"type": "string", "enum": ["intermediates", "all"], "default": "intermediates"}},
-          ["session_keys"]),
+          ["session_keys"], meta={"ui": _UI}),
     _tool("apply_cache_clean", "仅在用户明确确认后执行一次计划。若软件运行中请先退出，"
           "只有用户另行明确允许时才传 allow_running=true。",
           {"plan_id": _TEXT, "confirm_token": _TEXT, "allow_running": _FLAG},
@@ -251,7 +254,7 @@ def _call(params):
     elif name == "plan_cache_clean":
         filters = {k: v for k, v in args.items() if k != "mode"}
         requests = agent.select_requests(**filters)
-        data = agent.create_plan(requests, mode=args.get("mode", "recycle"))
+        data = agent.create_plan(requests, mode=args.get("mode"))
     elif name == "scan_stale_artifacts":
         from . import artifacts
         data = artifacts.scan_artifacts(**args)

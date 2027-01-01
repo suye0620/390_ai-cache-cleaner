@@ -10,6 +10,7 @@ import time
 
 from . import APP_NAME, REPORT_TITLE, __version__, engine, fsutil, paths
 from .catalog import SESSION_TOOLS, UI_URI
+from .cleaner import default_mode_for_plan, plan_policy, rule_policy
 from .fsutil import format_size as fmt
 from .rules import AGE_STEPS, CATEGORIES, PRIORITIES, RULE_MAP, RULES, TOOL_MAP
 from .scanner import Scanner, TOOL_NAMES, cleanable_size, disk_info
@@ -36,6 +37,7 @@ def schema_manifest():
                        "3": "前置条件阻断：需授权、软件运行中或计划无效"},
         "workflow": ["Scan/Inspect：检查占用与影响", "Plan & Confirm：预览并取得用户明确确认",
                      "Apply：仅执行确认过的计划"],
+        "policy": "仅纯 P1 默认 delete，其余 recycle。中高风险须确认计划，永久删除须显式选择。P4/5 只读。",
         "commands": {
             "demo": "python3 app.py --demo",
             "statusline": "python3 app.py --statusline [--harness KEY] [--status-format json]",
@@ -43,9 +45,9 @@ def schema_manifest():
             "open_ui": "python3 app.py --open-ui",
             "scan": "python3 app.py --format agent [--tool KEY] [--priority N] [--fast] [--min-size 10MB] [--limit 20]",
             "inspect": "python3 app.py --inspect ID [--age DAYS] --format agent",
-            "plan": "python3 app.py --clean --rule ID[:DAYS] --save-plan --format agent",
+            "plan": "python3 app.py --clean --rule ID[:DAYS] --save-plan [--mode recycle|delete] --format agent",
             "artifacts": ("python3 app.py --artifacts DIR [--age 7] [--kind old_version|backup|intermediate] "
-                          "[--select REL_PATH] [--min-size 1KB] [--limit 30 | --save-plan --mode recycle] --format agent"),
+                          "[--select REL_PATH] [--min-size 1KB] [--limit 30 | --save-plan [--mode recycle|delete]] --format agent"),
             "sessions": ("python3 app.py --sessions [--tool KEY] [--age DAYS] [--min-size 1KB] "
                          "[--limit 30] [--current-session ID] --format agent"),
             "ai_backends": "python3 app.py --ai-backends --format agent",
@@ -221,6 +223,7 @@ def _item(i, cleanable, running, home, verbose):
     data = {k: i[k] for k in ("id", "tool", "name", "category", "priority", "files",
                                "selectable", "mode", "age_by")}
     data.update(tool_name=TOOL_NAMES[i["tool"]], priority_label=PRIORITIES[i["priority"]]["label"],
+                risk_tier=i.get("risk_tier", "high"),
                 category_label=CATEGORIES[i["category"]], default_age_days=i["default_age"],
                 total_bytes=i["total"], total_human=fmt(i["total"]), cleanable_bytes=cleanable,
                 cleanable_human=fmt(cleanable), running=running, top=_top(i["top"], 10 if verbose else 3))
@@ -275,7 +278,7 @@ def _recommend(items, sizes, running):
     actions = []
     if any(t["cleanable_bytes"] for t in running):
         actions.append(dict(id="close_running_apps", message="请先退出运行中的相关软件并重新检测。"))
-    for level, key, risk in [(1, "clean_safe", "low"), (2, "clean_safe_and_advised", "medium")]:
+    for level, key in [(1, "clean_safe"), (2, "clean_safe_and_advised")]:
         if not any(i["priority"] == level and sizes[i["id"]] for i in items):
             continue
         # 把实际命中的规则与天数写全，下一轮不会意外扩大工具或优先级范围。
@@ -283,7 +286,8 @@ def _recommend(items, sizes, running):
         specs = [i["id"] + (":" + str(i["selected_age_days"]) if "selected_age_days" in i else "")
                  for i in group]
         size = sum(sizes[i["id"]] for i in group)
-        actions.append(dict(id=key, risk=risk, reclaimable_human=fmt(size), requires_confirmation=True,
+        policy = rule_policy(RULE_MAP[i["id"]] for i in group)
+        actions.append(dict(id=key, risk=policy["risk_tier"], reclaimable_human=fmt(size), **policy,
                             plan_command=_command("--clean --save-plan" + "".join(f" --rule {s}" for s in specs)),
                             preview_mcp={"name": "plan_cache_clean", "arguments": {"rules": specs}}))
     cautious = [i for i in items if i["priority"] == 3]
@@ -291,7 +295,7 @@ def _recommend(items, sizes, running):
         cmd = "--inspect " + i["id"]
         if "selected_age_days" in i:
             cmd += f" --age {i['selected_age_days']}"
-        actions.append(dict(id="inspect_" + i["id"], risk="high", inspect_command=_command(cmd)))
+        actions.append(dict(id="inspect_" + i["id"], risk=i["risk_tier"], inspect_command=_command(cmd)))
     if any(i["priority"] == 5 for i in items):
         actions.append(dict(id="review_unknown", message="先核实未识别目录的归属，本工具不会清理。"))
     return actions
@@ -402,9 +406,29 @@ def inspect_rule(rule_id, age=None, sample_limit=10):
                 top=_top(stats["top"], 10), preview=preview, next_actions=actions)
 
 
+def policy_text(policy):
+    tier = {"low": "低风险", "medium": "中风险", "high": "高风险"}[policy["risk_tier"]]
+    return f"{tier} · 需确认 · 默认 {policy['default_mode']} · 本次 {policy['mode']}"
+
+
+def cache_policy(requests, mode=None):
+    return rule_policy((RULE_MAP[q["id"]] for q in requests), mode)
+
+
+def check_direct(requests):
+    """旧的单次确认入口仅限纯 P1，不能强制放行运行中的软件。"""
+    if cache_policy(requests)["risk_tier"] != "low":
+        raise ValueError("仅纯 P1 可直接确认。请先 --save-plan，确认后用 --apply PLAN_ID --confirm TOKEN")
+    running = check_running_tools({RULE_MAP[r["id"]].tool for r in requests})
+    if running:
+        return _blocked("请先退出：" + "、".join(t["name"] for t in running),
+                        "blocked_running", running_tools=running)
+
+
 def _plan_summary(requests, preview, mode):
     trash = disk_info()["trash_name"]
     rules = [RULE_MAP[q["id"]] for q in requests]
+    policy = rule_policy(rules, mode)
     running = check_running_tools({r.tool for r in rules})
     cautious = [r for r in rules if r.priority == 3]
     warnings = []
@@ -412,11 +436,11 @@ def _plan_summary(requests, preview, mode):
         warnings.append("谨慎清理，请逐项确认：" + "、".join(r.id for r in cautious))
     if running:
         warnings.append("运行中，请先退出：" + "、".join(t["name"] for t in running))
-    warnings.append("永久删除，无法撤销！" if mode == "delete" else f"移入{trash}，清空后才释放空间。")
+    warnings.append("永久删除，无法撤销！" if not policy["reversible"] else f"移入{trash}，清空后才释放空间。")
     summary = dict(rule_count=len(rules), target_count=preview["count"], size_bytes=preview["size"],
                    size_human=fmt(preview["size"]), blocked=preview["blocked"],
                    has_cautious=bool(cautious), running_tools=running)
-    lines = ["## 只读清理预览", "",
+    lines = ["## 只读清理预览", "", policy_text(policy), "",
              f"{len(rules)} 条规则，{preview['count']} 个目标，预计 {summary['size_human']}，"
              f"拦截 {preview['blocked']} 项。"]
     for i in preview["items"]:
@@ -427,11 +451,11 @@ def _plan_summary(requests, preview, mode):
                          f"{i['count']} 项，{fmt(i['size'])}。{r.impact}")
     lines.extend(f"\n> {w}" for w in warnings)
     lines.append("\n请核对范围、时间和处理方式，是否确认执行？")
-    return dict(schema_version=SCHEMA_VERSION, action="plan", dry_run=True, mode=mode, trash_name=trash,
+    return dict(schema_version=SCHEMA_VERSION, action="plan", dry_run=True, **policy, trash_name=trash,
                 summary=summary, warnings=warnings, items=preview["items"], presentation={"markdown": "\n".join(lines)})
 
 
-def preview_clean(requests, mode):
+def preview_clean(requests, mode=None):
     return _plan_summary(requests, engine.preview_many(requests, limit=10), mode)
 
 
@@ -490,6 +514,8 @@ def format_agent_markdown(envelope):
         for action in e["recommended_actions"]:
             if "plan_command" in action:
                 title = "预览安全项" if action["risk"] == "low" else "预览安全及建议项"
+                if action["risk"] == "high":
+                    title += "（含高风险项）"
                 lines.append(f"- {title}（{action['reclaimable_human']}，需确认）：`{action['plan_command']}`")
             elif "inspect_command" in action:
                 lines.append(f"- 先检视谨慎项：`{action['inspect_command']}`")
@@ -592,16 +618,14 @@ def _snapshot(preview):
     return [{k: row[k] for k in ("count", "size", "blocked")} for row in preview["items"]]
 
 
-def create_plan(requests, mode="recycle", ttl_sec=1800):
-    if mode not in ("recycle", "delete"):
-        raise ValueError("清理模式只能是 recycle 或 delete")
+def create_plan(requests, mode=None, ttl_sec=1800):
     _natural(ttl_sec, "ttl_sec")
     ages = _rule_ages(requests, clean=True)
     if not ages:
         raise ValueError("没有可供计划的规则")
     requests = [{"id": rid, "age": age} for rid, age in ages.items()]
     envelope = preview_clean(requests, mode)
-    body = dict(requests=requests, mode=mode, summary=_snapshot(envelope))
+    body = dict(requests=requests, summary=_snapshot(envelope))
     return _save_plan(envelope, body, ttl_sec)
 
 
@@ -611,7 +635,9 @@ def _save_plan(envelope, body, ttl_sec):
     _expire_old(directory)
     now = time.time()
     plan_id = "pln_" + secrets.token_hex(4)
-    body = dict(body, created_at=now, expires_at=now + ttl_sec)
+    # 保存本次预览的实际方式，执行时不再推断默认值。
+    body = dict(body, mode=envelope["mode"], risk_tier=envelope["risk_tier"],
+                created_at=now, expires_at=now + ttl_sec)
     token = hashlib.sha256(_canonical(body) + secrets.token_bytes(32)).hexdigest()[:16]
     data = _canonical(dict(body, token_hash=_token_hash(plan_id, token, body)))
     if len(data) > _MAX_PLAN_BYTES:
@@ -629,7 +655,8 @@ def _blocked(message, status="invalid_plan", **details):
     return dict(schema_version=SCHEMA_VERSION, action="apply", status=status, message=message, **details)
 
 
-def apply_plan(plan_id, confirm_token, *, allow_running=False):
+def claim_plan(plan_id, confirm_token, *, allow_running=False, expected_type=None, expected_scope=None):
+    """复核并一次性领取计划；Web 缓存任务在启动进度线程之前也须通过此关。"""
     import secrets
     if type(allow_running) is not bool:
         raise ValueError("allow_running 必须是布尔值")
@@ -648,7 +675,11 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
         mode = body["mode"]
         if mode not in ("recycle", "delete"):
             return _blocked("计划请求无效。")
-        kind = body.get("plan_type")
+        kind = body.get("plan_type", "cache")
+        if ((expected_type is not None and kind != expected_type)
+                or (expected_scope is not None and body.get("scope") != expected_scope)):
+            return _blocked("计划类型或范围不匹配。")
+        current = None
         if kind == "artifact":
             from . import artifacts
             current = artifacts.revalidate(body)
@@ -659,6 +690,8 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
                 requests = body["requests"]
                 if not _rule_ages(requests, clean=True):
                     return _blocked("计划请求无效。")
+                if body.get("risk_tier") != cache_policy(requests)["risk_tier"]:
+                    return _blocked("清理风险已变化，请重新预览并确认。")
                 tools = {RULE_MAP[q["id"]].tool for q in requests}
             running = check_running_tools(tools)
             if running and not allow_running:
@@ -683,13 +716,24 @@ def apply_plan(plan_id, confirm_token, *, allow_running=False):
         return _blocked("系统拒绝访问清理计划。" + hint, "permission_required", grant_hint=hint)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return _blocked("计划不存在、已使用或无法验证，请重新预览。")
+    return dict(body, current=current)
+
+
+def apply_plan(plan_id, confirm_token, *, allow_running=False, expected_type=None, expected_scope=None):
+    body = claim_plan(plan_id, confirm_token, allow_running=allow_running,
+                      expected_type=expected_type, expected_scope=expected_scope)
+    if "status" in body:
+        return body
+    kind, current = body.get("plan_type"), body.pop("current")
     if kind == "session":
+        from . import sessions
         result = receipt(sessions.execute(body, current))
         denied = [r for r in result["items"] if r.get("access") == "permission_required"]
         return dict(result, plan_id=plan_id, plan_type=kind, scope=body["scope"], permission_required_items=denied)
     if kind == "artifact":
+        from . import artifacts
         return dict(receipt(artifacts.execute(body, current)), plan_id=plan_id, plan_type="artifact")
     from .cleaner import Cleaner
     cleaner = Cleaner()
-    cleaner.run(requests, mode)
+    cleaner.run(body["requests"], body["mode"])
     return dict(receipt(cleaner.status()["report"]), plan_id=plan_id)

@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 
 from . import engine, fsutil, paths
+from .cleaner import rule_policy
 from .rules import (AGE_STEPS, CATEGORIES, PRIORITIES, PROTECTED_NAMES, RULE_MAP, RULES, TOOLS,
                     TOOL_PROTECTED_NAMES, UNKNOWN_KEYWORDS, UNKNOWN_MIN_SIZE, UNKNOWN_SCAN_DIRS)
 
@@ -91,7 +92,7 @@ def _item_from_rule(rule, stats):
         "mode": rule.mode, "age_by": rule.age_by, "default_age": rule.age,
         "paths": stats["roots"], "total": stats["total"], "files": stats["files"],
         "newest": stats["newest"], "buckets": stats["buckets"], "top": stats["top"],
-        "selectable": rule.priority <= 3,
+        "selectable": rule.priority <= 3, "risk_tier": rule_policy([rule])["risk_tier"],
     }
 
 

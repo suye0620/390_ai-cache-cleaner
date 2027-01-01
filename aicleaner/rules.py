@@ -23,7 +23,7 @@ from .catalog import (Tool, CHERRY_BASES, CHATBOX_BASES, TRAE_APPS, TRAE_MAC_CAC
 # ---------------------------------------------------------------- 优先级与类型
 
 PRIORITIES = {
-    1: {"label": "安全清理", "desc": "纯缓存，删除后会自动重新生成"},
+    1: {"label": "安全清理", "desc": "缓存、日志等，纯 1 级默认永久删除"},
     2: {"label": "建议清理", "desc": "旧日志、旧版本、临时文件，清理基本无影响"},
     3: {"label": "谨慎清理", "desc": "会话历史、模型等，删除后无法找回或需重新下载"},
     4: {"label": "建议保留", "desc": "配置、登录信息、数据库等，本工具不会清理"},
@@ -66,6 +66,7 @@ class Rule:
     age: int = 0
     max_depth: int = None
     note: str = ""
+    high_risk: bool = False
 
 
 def chromium_caches(base):
@@ -166,7 +167,7 @@ RULES = [
       "Cowork 功能运行所需的虚拟机镜像，体积通常为数 GB。", "下次使用 Cowork 时会重新下载。",
       note=CLAUDE_VENDOR_NOTE),
     R("cd_squirrel", "claude_desktop", "旧版安装文件",
-      ["%LOCALAPPDATA%/AnthropicClaude"], "version", 1,
+      ["%LOCALAPPDATA%/AnthropicClaude"], "version", 2,
       "旧版安装器保留的历史版本目录（app-x.y.z）。", "保留最新版本。", mode="old_versions"),
     R("cd_nupkg", "claude_desktop", "安装包缓存", ["%LOCALAPPDATA%/AnthropicClaude/packages/*.nupkg"],
       "version", 1, "自动更新下载的安装包。", "无影响。", mode="whole"),
@@ -196,17 +197,17 @@ RULES = [
       "旧建议与听写记录将无法回看。", age_by="entry", age=14),
     R("cx_artifacts", "codex", "可视化产物与会话附件",
       ["~/.codex/visualizations", "~/.codex/attachments"], "artifact", 3,
-      "历史临时可视化产物与会话附件。", "请先确认无需留存，重要附件请另存。", age_by="entry", age=30),
+      "历史临时可视化产物与会话附件。", "请先确认无需留存，重要附件请另存。", age_by="entry", age=30, high_risk=True),
     R("cx_plans", "codex", "计划草稿", ["~/.codex/plans"], "artifact", 3,
       "历史任务计划草稿。", "请先确认不再需要这些计划。", age_by="entry", age=30),
     R("cx_worktrees", "codex", "任务工作树", ["~/.codex/worktrees"], "checkpoint", 3,
       "Codex 为后台任务创建的 git worktree，可能含有尚未合并的修改。",
-      "未合并的修改会丢失，请先确认任务已完成。", age_by="entry", age=14),
+      "未合并的修改会丢失，请先确认任务已完成。", age_by="entry", age=14, high_risk=True),
     R("cx_images", "codex", "生成的图片", ["~/.codex/generated_images"], "data", 3,
       "你让 Codex 生成的图片。", "图片会被删除，请先把需要的另存。", age_by="entry", age=30),
     R("cx_runtimes", "codex", "旧版运行环境",
       ["~/.cache/codex-runtimes/*.previous-*", "~/.cache/codex-runtimes/codex-runtime-install-*"],
-      "version", 1, "升级后保留的上一版运行环境和未完成的安装目录。", "无影响。", mode="whole"),
+      "version", 2, "升级后保留的上一版运行环境和未完成的安装目录。", "无影响。", mode="whole"),
     R("cx_desktop_cache", "codex", "桌面版浏览器缓存",
       chromium_caches(f"{CODEX_PKG}/web/Codex") + chromium_caches(CODEX_PKG)
       + chromium_caches("%APP_SUPPORT%/Codex") + ["~/Library/Caches/com.openai.chat"], "cache", 1,
@@ -239,10 +240,10 @@ RULES = [
     R("dsh_crash", "dsh", "崩溃报告", [f"{base}/Crashpad" for base in DSH_BASES], "crash", 1,
       "桌面版崩溃转储和错误上报缓存。", "无影响。"),
     R("dsh_runtimes", "dsh", "旧版运行环境",
-      ["~/.dsh/dsh-runtimes/*.previous-*", "~/.dsh/dsh-runtimes/*-install-*"], "version", 1,
+      ["~/.dsh/dsh-runtimes/*.previous-*", "~/.dsh/dsh-runtimes/*-install-*"], "version", 2,
       "升级留下的旧运行环境和安装残留。", "保留当前的 dsh-primary-runtime。", mode="whole"),
     R("dsh_attachments", "dsh", "会话附件", ["~/.dsh/attachments/*"], "artifact", 3,
-      "历史会话的附件。", "附件将无法再从会话访问，重要文件请先另存。", age_by="entry", age=30),
+      "历史会话的附件。", "附件将无法再从会话访问，重要文件请先另存。", age_by="entry", age=30, high_risk=True),
     R("dsh_sessions", "dsh", "会话记录", ["~/.dsh/sessions/*"], "session", 3,
       "DeepSeek Harness 的项目会话与关联文件。", "旧会话将无法恢复，重要成果请先另存。",
       exclude=("memory",), age_by="entry", age=30),
@@ -409,10 +410,10 @@ RULES = [
       "bun 安装依赖时的缓存。", "无影响。"),
     R("playwright", "dev_cache", "Playwright 浏览器",
       ["%LOCALAPPDATA%/ms-playwright", "%LOCALAPPDATA%/ms-playwright-go"] + posix_caches("ms-playwright"),
-      "runtime", 1,
+      "runtime", 2,
       "Playwright MCP / 浏览器自动化下载的浏览器，每次升级会留下旧版本。", "保留每种浏览器的最新版本。",
       mode="old_versions"),
-    R("puppeteer", "dev_cache", "Puppeteer 浏览器", ["~/.cache/puppeteer/*"], "runtime", 1,
+    R("puppeteer", "dev_cache", "Puppeteer 浏览器", ["~/.cache/puppeteer/*"], "runtime", 2,
       "Puppeteer 下载的 Chrome，每次升级会留下旧版本。", "保留最新版本。", mode="old_versions"),
     R("cdp_mcp", "dev_cache", "Chrome DevTools MCP 缓存",
       chromium_caches("~/.cache/chrome-devtools-mcp/*"), "cache", 1,

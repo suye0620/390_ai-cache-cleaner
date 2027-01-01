@@ -107,6 +107,12 @@ nav {font-size:12px}
 .group {padding:5px 0 0; font-weight:600}
 #detail, #plan, #url {background:var(--sheet); border:var(--hair); padding:9px; margin:8px 0; overflow-wrap:anywhere}
 #detail, #plan {max-height:260px; overflow:auto}
+#policy {display:block; margin-top:8px; font-size:12px}
+#planMode {background:var(--sheet); border:var(--hair); padding:3px}
+#plan .risk {display:inline-block; padding:2px 6px; margin-bottom:4px; border:1px solid; border-radius:3px}
+#plan .low {color:var(--p1)}
+#plan .medium {color:var(--p2)}
+#plan .high, #plan .delete {color:var(--danger)}
 #close {float:right}
 #ages {display:flex; flex-wrap:wrap; gap:3px; margin-block:6px}
 #ages span {border:var(--hair); padding:2px 4px; font:11px var(--code)}
@@ -164,13 +170,20 @@ footer small {display:block; font-size:11px}
     <div id="info"></div>
   </section>
   <section id="list"></section>
+  <label id="policy" hidden>预览方式
+    <select id="planMode" autocomplete="off">
+      <option value="">自动 · 仅纯 P1 安全项直接删除</option>
+      <option value="recycle">移入废纸篓（可撤销）</option>
+      <option value="delete">永久删除（不可撤销）</option>
+    </select>
+  </label>
   <footer>
     <button id="open">在浏览器中打开完整界面<small>Open Full Web UI ↗</small></button>
     <button id="draft" disabled>生成只读清理预览<small>Draft Clean Plan · <span id="count">0</span></small></button>
   </footer>
   <code id="url" hidden></code>
-  <section id="plan" aria-live="polite" hidden></section>
   </fieldset>
+  <section id="plan" aria-live="polite" hidden></section>
 </fieldset>
 <script>
 'use strict';
@@ -270,7 +283,7 @@ window.addEventListener('message', event => {
     case 'ui/notifications/tool-result':
       $('controls').disabled = false;
       stopScan();
-      try { render(dataOf(params)); } catch (e) { fail(e); }
+      try { render(dataOf(params), true); } catch (e) { fail(e); }
       break;
   }
 });
@@ -285,10 +298,15 @@ function dataOf(result) {
   throw new Error('未收到结构化数据');
 }
 async function call(name, args, label) {
+  const version = draftVersion;
   $('controls').disabled = true;
   status(label, true);
   try {
     const data = dataOf(await rpc('tools/call', {name, arguments:args}));
+    if (name === 'plan_cache_clean') {
+      if (version !== draftVersion) return;
+      if (data.mode !== (args.mode ?? data.default_mode)) throw new Error('计划与所选处理方式不符，请重新预览');
+    }
     if (name === 'open_prune_ui') {
       showUrl(data.ui_url);
       if (!data.browser_opened && hostCapabilities.openLinks) {
@@ -313,11 +331,19 @@ function showUrl(url) {
 let scan, artifactData, view = 'block';
 const selected = new Set();
 const eligible = item => item.selectable && [1, 2, 3].includes(item.priority);
+let draftVersion = 0;
+function clearPlan() {
+  draftVersion++;
+  $('plan').hidden = true;
+  $('plan').replaceChildren();
+}
 function selectionChanged() {
   $('count').textContent = selected.size;
   $('draft').disabled = !selected.size;
-  $('plan').hidden = true;
-  $('plan').replaceChildren();
+  $('policy').hidden = !selected.size || $('draft').hidden;
+  // A permanent override belongs only to the exact selection it was made for.
+  if (!selected.size || $('planMode').value === 'delete') $('planMode').value = '';
+  clearPlan();
 }
 function switchView(next) {
   view = next;
@@ -332,6 +358,7 @@ function switchView(next) {
   $('list').scrollTop = 0;
   $('list').classList.toggle('expanded', view !== 'block');
   $('draft').hidden = view !== 'block' && view !== 'ascii';
+  $('policy').hidden = $('draft').hidden || !selected.size;
   $('plan').hidden = $('draft').hidden || !$('plan').childElementCount;
 }
 function inspect(item) {
@@ -463,8 +490,46 @@ function showScopes(data) {
     strip.append(tile);
   }
 }
-function render(data) {
+function showPlan(data) {
+  clearPlan();
+  const plan = $('plan'), s = data.summary;
+  const labels = {
+    low: data.reversible ? '低风险 · 已选择回收' : '低风险 · 直接删除释放空间',
+    medium: '中风险 · 需确认',
+    high: '高风险 · 默认可撤销（移入废纸篓）'
+  };
+  if (!data.dry_run || !data.requires_confirmation || !Object.hasOwn(labels, data.risk_tier) ||
+      data.default_mode !== (data.risk_tier === 'low' ? 'delete' : 'recycle') ||
+      !['delete', 'recycle'].includes(data.mode) || data.reversible !== (data.mode === 'recycle')) {
+    throw new Error('无法确认预览的风险或处理方式，请重新生成计划');
+  }
+  const action = data.reversible ? '移入' + data.trash_name + '（可撤销）' : '永久删除（不可撤销）';
+  plan.append(el('strong', labels[data.risk_tier], 'risk ' + data.risk_tier),
+              el('div', '本次：' + action + ' · 默认：' + (data.default_mode === 'delete' ? '永久删除' : '回收'), data.mode),
+              el('strong', '只读预览 · ' + s.target_count + ' 项 · ' + s.size_human + ' · 拦截 ' + s.blocked));
+  if (data.plan_type === 'artifact') plan.append(el('div', data.root));
+  for (const row of data.items) {
+    if (data.plan_type === 'artifact') {
+      plan.append(el('div', [row.rel_path, row.size_human, row.reason].join(' · ')));
+    } else if (data.plan_type === 'session') {
+      const paths = [...row.intermediates.map(i => i.rel_path), ...row.transcript_paths];
+      plan.append(el('div', row.key + ' · ' + row.size_human + ' · ' + paths.join('、')));
+    } else {
+      plan.append(el('div', row.id + ' · ' + row.age + 'd+ · ' + row.count + ' 项'));
+    }
+  }
+  for (const warning of data.warnings) plan.append(el('div', warning));
+  plan.append(el('p', '未执行。请先退出相关软件，核对后仅在明确确认时手动运行：'),
+              el('code', data.apply_command));
+  plan.hidden = false;
+  plan.scrollTop = 0;
+}
+function render(data, fromHost = false) {
   const s = data.summary;
+  if (fromHost) {
+    // A plan opened directly by its MCP tool must not start an unrelated scan.
+    $('explorer').hidden = $('refresh').hidden = $('issues').hidden = data.action === 'plan';
+  }
   if (data.phase === 'pending') {
     if (data.ui_url) showUrl(data.ui_url);
     refresh(data);
@@ -513,18 +578,7 @@ function render(data) {
       }
       break;
     case 'plan':
-      $('plan').replaceChildren();
-      $('plan').hidden = true;
-      if (!data.dry_run || (data.plan_type && data.plan_type !== 'cache')) {
-        throw new Error('只支持缓存规则预览');
-      }
-      $('plan').append(el('strong', '只读预览 · ' + s.target_count + ' 项 · ' + s.size_human + ' · 拦截 ' + s.blocked));
-      for (const row of data.items) $('plan').append(el('div', row.id + ' · ' + row.age + 'd+ · ' + row.count + ' 项'));
-      for (const warning of data.warnings) $('plan').append(el('div', warning));
-      $('plan').append(el('p', '未执行。请先退出相关软件，核对后仅在明确确认时手动运行：'),
-                       el('code', data.apply_command));
-      $('plan').hidden = false;
-      $('plan').scrollTop = 0;
+      showPlan(data);
       break;
     default: throw new Error('此结果不支持可视化');
   }
@@ -701,9 +755,12 @@ $('sessions').onclick = () => call('list_all_sessions', {}, '读取元数据…'
 $('ai_backends').onclick = () => call('detect_ai_reviewers', {}, '检测中…');
 $('artifacts').onclick = () => render(artifactData);
 $('open').onclick = () => call('open_prune_ui', {launch_browser:true}, '正在打开…');
+$('planMode').onchange = clearPlan;
 $('draft').onclick = () => {
   const rules = scan.items.filter(item => eligible(item) && selected.has(item.id)).map(item => item.id);
-  if (rules.length) call('plan_cache_clean', {rules, mode:'recycle'}, '生成只读预览…');
+  const choice = $('planMode').value;
+  clearPlan();
+  if (rules.length) call('plan_cache_clean', choice ? {rules, mode:choice} : {rules}, '生成只读预览…');
 };
 
 async function initialize() {

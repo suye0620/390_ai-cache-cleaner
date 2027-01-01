@@ -17,7 +17,7 @@ import time
 
 
 def _json(data):
-    print(json.dumps(data, ensure_ascii=False))
+    print(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
 def _output(data, style):
@@ -69,21 +69,27 @@ def clean(args, filters):
             preview = agent.plan_view(preview, args.limit, args.verbose)
         return _output(preview, args.format)
     if not args.yes:
+        policy = agent.cache_policy(requests, args.mode)
         preview = engine.preview_many(requests, limit=10 if args.format == "json" else 3)
         preview["items"] = [i for i in preview["items"] if i["count"] or i["blocked"]]
         if args.format == "json":
-            return _json(dict(preview, dry_run=True, mode=args.mode))
+            return _json(dict(preview, dry_run=True, **policy))
         scope = "指定规则" if args.rule else "优先级 " + "、".join(map(str, args.priority or [1]))
-        print(f"只读预览（dry-run，{scope}，{args.mode}），未删除任何内容。")
+        print(f"只读预览（dry-run，{scope}，{agent.policy_text(policy)}），未删除任何内容。")
         for item in preview["items"]:
             print(f"{TOOL_NAMES[item['tool']]} / {item['name']} [{item['id']}]："
                   f"{item['count']} 项，{fmt(item['size'])}，拦截 {item['blocked']} 项")
             for sample in item["samples"]:
                 print(f"  {fmt(sample['size']):>10}  {sample['path']}")
-        print(f"合计 {preview['count']} 项，预计可释放 {fmt(preview['size'])}，"
-              f"拦截 {preview['blocked']} 项。确认执行需显式传入 --yes。")
+        action = "移入回收站，清空后释放空间" if policy["reversible"] else "永久删除，无法撤销"
+        print(f"合计 {preview['count']} 项，预计 {fmt(preview['size'])}，{action}，拦截 {preview['blocked']} 项。")
+        print("请先退出相关软件，用 --save-plan 核对计划，确认后用 --apply PLAN_ID --confirm TOKEN。")
         return
 
+    blocked = agent.check_direct(requests)
+    if blocked:
+        _output(blocked, args.format)
+        return 3
     cleaner = Cleaner()
     items = cleaner.run(requests, args.mode)
     result = cleaner.status()["report"]
@@ -100,7 +106,7 @@ def clean(args, filters):
                 for error in item["errors"]:
                     print(f"  {error}", file=sys.stderr)
         trash = "废纸篓" if paths.platform_name() == "macos" else "回收站"
-        action = "已永久删除" if args.mode == "delete" else f"已移入{trash}（清空后释放空间）"
+        action = "已永久删除" if result["mode"] == "delete" else f"已移入{trash}（清空后释放空间）"
         print(f"{action} {fmt(result['freed'])}，失败 {result['failed']} 项，拦截 {blocked} 项。")
     return 1 if result["failed"] or blocked else 0
 
@@ -323,11 +329,11 @@ def _parse(ap, argv, options):
     ap.add_argument("--verbose", action="store_true", help="Agent 扫描展示更多样本和路径")
     confirm = ap.add_mutually_exclusive_group()
     confirm.add_argument("--dry-run", action="store_true", help="只预览，不写入")
-    confirm.add_argument("--yes", action="store_true", help="确认执行清理、注册或移除")
+    confirm.add_argument("--yes", action="store_true", help="确认纯 P1 清理、注册或移除；中高风险须确认一次性计划")
     ap.add_argument("--save-plan", action="store_true", help="只读预览并保存一次性计划")
     ap.add_argument("--confirm", metavar="TOKEN", help="确认执行 --apply 指定的计划")
     ap.add_argument("--allow-running", action="store_true", help="用户单独授权后允许软件运行时执行计划")
-    ap.add_argument("--mode", choices=("recycle", "delete"), help="回收或永久删除，默认回收")
+    ap.add_argument("--mode", choices=("recycle", "delete"), help="仅纯 P1 默认永久删除；混选、产物和会话默认回收")
     ap.add_argument("--age", type=int, metavar="DAYS", help="天数阈值（目录产物默认 7，会话默认 0）")
     a = ap.parse_args(argv)
     if a.demo and (a.fake_root is not None or a.json or a.format):
@@ -386,7 +392,6 @@ def _parse(ap, argv, options):
         a.min_size = parse_size(a.min_size)
     else:
         a.min_size = 0
-    a.mode = a.mode or "recycle"
     return a, filters
 
 
