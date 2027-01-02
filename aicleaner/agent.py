@@ -664,9 +664,15 @@ def claim_plan(plan_id, confirm_token, *, allow_running=False, expected_type=Non
         return _blocked("计划 ID 格式无效。")
     if not isinstance(confirm_token, str) or not re.fullmatch("[0-9a-f]{16}", confirm_token):
         return _blocked("确认令牌无效。")
+    unavailable = "计划不存在、已使用或无法验证，请重新预览。"
     try:
         path = _plan_dir() / (plan_id + ".json")
-        body = _load(path)
+        # Windows 并发领取时，读写计划文件的共享冲突也会报 PermissionError。
+        # 只在计划文件操作处拦截，保留目录和目标复核的权限提示。
+        try:
+            body = _load(path)
+        except OSError:
+            return _blocked(unavailable)
         digest = body.pop("token_hash")
         if not secrets.compare_digest(_token_hash(plan_id, confirm_token, body), digest):
             return _blocked("确认令牌不匹配或计划已变更，请重新预览。")
@@ -709,13 +715,16 @@ def claim_plan(plan_id, confirm_token, *, allow_running=False, expected_type=Non
             return _blocked("计划已过期，请重新预览。", "expired")
         # 并发 unlink 同一路径可能都报告成功。先在同一目录原子改名，只有领取者能执行。
         claimed = path.with_suffix(f".{secrets.token_hex(8)}.used")
-        path.rename(claimed)
-        claimed.unlink()
+        try:
+            path.rename(claimed)
+            claimed.unlink()
+        except OSError:
+            return _blocked(unavailable)
     except PermissionError:
         hint = "请向用户申请计划目录的必要权限，核准后重新预览。"
         return _blocked("系统拒绝访问清理计划。" + hint, "permission_required", grant_hint=hint)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return _blocked("计划不存在、已使用或无法验证，请重新预览。")
+        return _blocked(unavailable)
     return dict(body, current=current)
 
 

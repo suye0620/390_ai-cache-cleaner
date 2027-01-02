@@ -589,6 +589,21 @@ class TestSessionPlan(FakeHome):
         self.assertCountEqual([r["status"] for r in receipts], ["ok", "invalid_plan"])
         self.assertTrue(Path(self.h(CHAT)).exists())
 
+    def test_plan_file_sharing_violation_is_invalid_plan(self):
+        for owner, operation, code in ((agent, "_load", 32), (Path, "rename", 5), (Path, "unlink", 32)):
+            with self.subTest(operation=operation):
+                plan = sessions.create_session_plan([KEY])
+                error = PermissionError("sharing violation")
+                error.winerror = code
+                with patch.object(owner, operation, side_effect=error):
+                    self.assertEqual(apply(plan)["status"], "invalid_plan")
+                self.assertTrue(all(Path(p).exists() for p in self.movable))
+
+    def test_revalidation_permission_error_is_not_a_claim_race(self):
+        plan = sessions.create_session_plan([KEY])
+        with patch.object(sessions, "revalidate", side_effect=PermissionError):
+            self.assertEqual(apply(plan)["status"], "permission_required")
+
     def test_same_size_replacement_and_no_delete_fallback(self):
         plan = sessions.create_session_plan([KEY])
         log = Path(self.h(LOG))
